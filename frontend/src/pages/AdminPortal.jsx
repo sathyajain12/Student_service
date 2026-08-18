@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import DOMPurify from 'dompurify';
 import * as XLSX from 'xlsx';
-import { LogOut, FileText, Download, Users, Clock, CheckCircle, XCircle, ArrowLeft, RefreshCw, Upload, Trash2, Archive, X, AlertTriangle, Search, Eye, GraduationCap, BarChart3, RotateCcw, UserCog, ScrollText, Award, LayoutGrid, ChevronRight, TrendingUp, Inbox, Timer, FileCheck, Send } from 'lucide-react';
+import { LogOut, FileText, Download, Users, Clock, CheckCircle, XCircle, ArrowLeft, RefreshCw, Upload, Trash2, Archive, X, AlertTriangle, Search, Eye, GraduationCap, BarChart3, RotateCcw, UserCog, ScrollText, Award, LayoutGrid, ChevronRight, ChevronLeft, TrendingUp, Inbox, Timer, FileCheck, Send, HelpCircle, Sparkles } from 'lucide-react';
 
 const API_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8787';
 
@@ -287,6 +287,11 @@ const IN_PROGRESS_STATUSES = ['AWAITING_CAMPUS_EXAM', 'AWAITING_DIRECTOR', 'DIRE
 // Timestamps come back from D1 without a zone; they are UTC.
 const parseTs = (ts) => (ts ? new Date(ts.endsWith('Z') ? ts : ts + 'Z') : null);
 
+// Bump the suffix when the UI changes enough to warrant showing the tour again.
+const TOUR_SEEN_KEY = 'adminTourSeen_services_v1';
+const TOUR_TIP_WIDTH = 390;
+const TOUR_SPOTLIGHT_PAD = 8;
+
 export default function AdminPortal() {
     const [token, setToken] = useState(localStorage.getItem(TOKEN_KEY) || '');
     const [isLoggedIn, setIsLoggedIn] = useState(!!localStorage.getItem(TOKEN_KEY));
@@ -323,6 +328,13 @@ export default function AdminPortal() {
     // null = service dashboard (card grid); a form_type string = that form's workspace
     const [activeFormType, setActiveFormType] = useState(null);
     const [adminView, setAdminView] = useState('queues'); // 'queues' | 'analytics'
+
+    // Guided tour of the redesigned UI
+    const [tourOpen, setTourOpen] = useState(false);
+    const [tourStep, setTourStep] = useState(0);
+    const [tourRect, setTourRect] = useState(null);
+    const tourRestoreRef = useRef(null);
+    const tourAutoStartedRef = useRef(false);
     const [colWidths, setColWidths] = useState(() => {
         const role = localStorage.getItem('adminRole') || 'admin';
         // admin has 260px sidebar so table is narrower — needs wider status column
@@ -2949,6 +2961,330 @@ export default function AdminPortal() {
         </div>
     );
 
+    // ── Guided tour ──────────────────────────────────────────────────────────
+    // Each step names the element it points at and, where needed, a `before`
+    // that puts the portal into the state the step is describing. Steps marked
+    // optional are skipped when their target isn't on screen (e.g. the Quick
+    // Actions panel, which only admins see).
+    const tourDemoFormType = sortedFormTypeCards.find(c => c.total > 0)?.formType
+        || sortedFormTypeCards[0]?.formType
+        || null;
+
+    const tourSteps = [
+        {
+            id: 'welcome',
+            title: 'The admin portal has been redesigned',
+            body: 'Applications used to arrive in one long table with every form type mixed together. Now each service has its own queue, so you work one type of application at a time. This walkthrough takes about a minute — you can leave at any point and reopen it from the ? button in the top bar.',
+            selector: null,
+            before: () => { setAdminView('queues'); setActiveFormType(null); setSearchQuery(''); setStatusFilter('ALL'); setCampusFilter('ALL'); },
+        },
+        {
+            id: 'switch',
+            title: 'Two views: Queues and Analytics',
+            body: 'Queues is where you process applications. Analytics reports on how the office is performing — turnaround times, volumes and where work is piling up. Everything you did before lives under Queues.',
+            selector: '[data-tour="viewswitch"]',
+            placement: 'below',
+        },
+        {
+            id: 'stats',
+            title: 'The totals still sit at the top',
+            body: 'Unchanged from before: overall totals, pending count, and the campus split. These cover every service at once, so they stay visible while you work inside an individual queue.',
+            selector: '[data-tour="stats"]',
+            placement: 'below',
+            optional: true,
+        },
+        {
+            id: 'services',
+            title: 'One card per service',
+            body: 'This replaces the old mixed table. Each card is one application type, and the grid is ordered by what needs you most — services with overdue applications come first, then the busiest queues.',
+            selector: '[data-tour="services"]',
+            placement: 'below',
+            before: () => { setAdminView('queues'); setActiveFormType(null); setSearchQuery(''); },
+        },
+        {
+            id: 'card',
+            title: 'What each card tells you',
+            body: 'New counts applications nobody has touched. In progress covers everything moving through Campus Exam, the Director, approval and dispatch. Done is completed. The thin bar underneath shows the same split visually, and a red note appears when something has been waiting more than three days.',
+            selector: '.form-card',
+            placement: 'right',
+        },
+        {
+            id: 'cardtoggle',
+            title: 'Open or close a form to students',
+            body: 'This badge controls whether students can submit that form. Click it to close a service — the card dims and the form greys out in the student portal. It is the same setting as the Forms drawer, now available directly on the card. Clicking the badge does not open the queue.',
+            selector: '[data-tour="cardtoggle"]',
+            placement: 'left',
+            optional: true,
+        },
+        {
+            id: 'tabs',
+            title: 'Inside a queue: only the stages that apply',
+            body: 'Opening a card shows just that service\'s applications. The stage tabs are built from what this form actually does — a service that never goes to the Campus Exam Section will not show that tab at all, so you no longer scan past empty stages that do not apply.',
+            selector: '[data-tour="tabs"]',
+            placement: 'below',
+            before: () => { if (tourDemoFormType) { setActiveFormType(tourDemoFormType); setStatusFilter('ALL'); setCampusFilter('ALL'); setSearchQuery(''); setCurrentPage(1); } },
+            optional: true,
+        },
+        {
+            id: 'table',
+            title: 'The list, scoped to this service',
+            body: 'Since every row here is the same form, the Form Type column has been replaced with Registered Number. The campus dropdown only lists campuses that actually appear in this queue, and Export downloads this service alone. View opens the full application exactly as before.',
+            selector: '[data-tour="table"]',
+            placement: 'above',
+            optional: true,
+        },
+        {
+            id: 'back',
+            title: 'Getting back',
+            body: 'All Services returns you to the card grid. Your place in a queue is not sticky — reopening a card always starts you on All.',
+            selector: '[data-tour="back"]',
+            placement: 'below',
+            optional: true,
+        },
+        {
+            id: 'search',
+            title: 'Search still spans everything',
+            body: 'Searching looks across every service at once, by name, application ID, registered number, email or status — so you never have to guess which queue a student is in. A search deliberately ignores the stage and campus filters you have set, so a match is never hidden from you. Clear it to return to where you were.',
+            selector: '[data-tour="search"]',
+            placement: 'below',
+        },
+        {
+            id: 'analytics',
+            title: 'Analytics: how the office is doing',
+            body: 'Average turnaround is measured from a student submitting to the application being completed or dispatched. Alongside it: how many are closed, how many are still open, and how many have crossed three days.',
+            selector: '[data-tour="analytics-kpi"]',
+            placement: 'below',
+            before: () => { setAdminView('analytics'); setActiveFormType(null); setSearchQuery(''); },
+        },
+        {
+            id: 'waiting',
+            title: 'Where work is waiting',
+            body: 'This is the one to check when things feel slow. It shows how many applications sit at each stage and how old they are on average — which tells you whether a backlog is yours to clear or is waiting on a Director or Campus Exam Section.',
+            selector: '[data-tour="analytics-waiting"]',
+            placement: 'above',
+            optional: true,
+        },
+        {
+            id: 'quickactions',
+            title: 'Your existing tools are unchanged',
+            body: 'Export, Student Lookup, the Audit Log, Archived Applications and the email tests all work exactly as they did. Nothing in how you approve, reject, dispatch or complete an application has changed — only how you find your way to it.',
+            selector: '[data-tour="quickactions"]',
+            placement: 'left',
+            before: () => { setAdminView('queues'); setActiveFormType(null); },
+            optional: true,
+        },
+        {
+            id: 'done',
+            title: 'That\'s everything',
+            body: 'Reopen this walkthrough any time from the ? button in the top bar. If something looks wrong or a count seems off, use Refresh first — the portal reloads data every 30 seconds on its own.',
+            selector: null,
+            before: () => { setAdminView('queues'); setActiveFormType(null); setSearchQuery(''); },
+        },
+    ];
+
+    const startTour = () => {
+        tourRestoreRef.current = { adminView, activeFormType, statusFilter, campusFilter, searchQuery };
+        setTourStep(0);
+        setTourOpen(true);
+    };
+
+    const endTour = () => {
+        setTourOpen(false);
+        setTourRect(null);
+        try { localStorage.setItem(TOUR_SEEN_KEY, '1'); } catch { /* private mode */ }
+        const restore = tourRestoreRef.current;
+        if (restore) {
+            setAdminView(restore.adminView);
+            setActiveFormType(restore.activeFormType);
+            setStatusFilter(restore.statusFilter);
+            setCampusFilter(restore.campusFilter);
+            setSearchQuery(restore.searchQuery);
+            setCurrentPage(1);
+            tourRestoreRef.current = null;
+        }
+    };
+
+    const tourNext = () => { if (tourStep >= tourSteps.length - 1) endTour(); else setTourStep(s => s + 1); };
+    const tourBack = () => setTourStep(s => Math.max(0, s - 1));
+
+    // Show once per admin, after the first data load so the tour has real
+    // numbers to point at rather than empty cards.
+    useEffect(() => {
+        if (!isLoggedIn || tourAutoStartedRef.current) return;
+        if (applications.length === 0) return;
+        let seen = false;
+        try { seen = !!localStorage.getItem(TOUR_SEEN_KEY); } catch { seen = true; }
+        if (seen) { tourAutoStartedRef.current = true; return; }
+        tourAutoStartedRef.current = true;
+        const t = setTimeout(() => startTour(), 900);
+        return () => clearTimeout(t);
+    }, [isLoggedIn, applications.length]);
+
+    // Put the portal into the state this step describes.
+    useEffect(() => {
+        if (!tourOpen) return;
+        tourSteps[tourStep]?.before?.();
+    }, [tourOpen, tourStep]);
+
+    // Measure the highlighted element once the state change above has painted.
+    useEffect(() => {
+        if (!tourOpen) { setTourRect(null); return; }
+        const step = tourSteps[tourStep];
+        if (!step) return;
+        if (!step.selector) { setTourRect(null); return; }
+
+        // Timers rather than requestAnimationFrame: rAF is starved whenever the
+        // page isn't compositing (background tab, minimised window), which would
+        // silently leave the spotlight unplaced and skip logic unrun.
+        let attempts = 0, pollTimer, settleTimer;
+        const measure = () => {
+            const el = document.querySelector(step.selector);
+            if (!el) {
+                // The `before` above may still be painting — retry briefly
+                // before concluding the target genuinely isn't there.
+                if (attempts++ < 8) { pollTimer = setTimeout(measure, 60); return; }
+                // Not on screen for this role or state: skip rather than
+                // stranding the user on an empty spotlight.
+                if (step.optional) {
+                    if (tourStep >= tourSteps.length - 1) endTour(); else setTourStep(s => s + 1);
+                } else {
+                    setTourRect(null);
+                }
+                return;
+            }
+            // 'auto' keeps the element's position deterministic — a smooth
+            // scroll would still be animating when we measure.
+            el.scrollIntoView({ block: 'center', behavior: 'auto' });
+            settleTimer = setTimeout(() => {
+                const r = el.getBoundingClientRect();
+                setTourRect({ top: r.top, left: r.left, width: r.width, height: r.height });
+            }, 60);
+        };
+
+        pollTimer = setTimeout(measure, 0);
+        const remeasure = () => { attempts = 0; measure(); };
+        window.addEventListener('resize', remeasure);
+        return () => {
+            clearTimeout(pollTimer);
+            clearTimeout(settleTimer);
+            window.removeEventListener('resize', remeasure);
+        };
+    }, [tourOpen, tourStep]);
+
+    useEffect(() => {
+        if (!tourOpen) return;
+        const onKey = (e) => {
+            if (e.key === 'Escape') endTour();
+            else if (e.key === 'ArrowRight' || e.key === 'Enter') tourNext();
+            else if (e.key === 'ArrowLeft') tourBack();
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [tourOpen, tourStep]);
+
+    const renderTour = () => {
+        if (!tourOpen) return null;
+        const step = tourSteps[tourStep];
+        if (!step) return null;
+
+        const vw = window.innerWidth, vh = window.innerHeight;
+        const box = tourRect ? {
+            top: tourRect.top - TOUR_SPOTLIGHT_PAD,
+            left: tourRect.left - TOUR_SPOTLIGHT_PAD,
+            width: tourRect.width + TOUR_SPOTLIGHT_PAD * 2,
+            height: tourRect.height + TOUR_SPOTLIGHT_PAD * 2,
+        } : null;
+
+        const TIP_H = 250;
+        let tip;
+        if (!box) {
+            tip = { top: Math.max(24, vh / 2 - TIP_H / 2), left: vw / 2 - TOUR_TIP_WIDTH / 2 };
+        } else {
+            const wantAbove = step.placement === 'above';
+            const belowTop = box.top + box.height + 14;
+            const aboveTop = box.top - TIP_H - 14;
+            const fitsBelow = belowTop + TIP_H < vh - 12;
+            const top = (wantAbove && aboveTop > 12) || !fitsBelow
+                ? Math.max(12, aboveTop)
+                : belowTop;
+            let left = box.left + box.width / 2 - TOUR_TIP_WIDTH / 2;
+            if (step.placement === 'right') left = box.left + box.width + 14;
+            if (step.placement === 'left') left = box.left - TOUR_TIP_WIDTH - 14;
+            tip = {
+                top: Math.min(Math.max(12, top), vh - TIP_H - 12),
+                left: Math.min(Math.max(12, left), vw - TOUR_TIP_WIDTH - 12),
+            };
+        }
+
+        const shade = 'rgba(15, 23, 42, 0.62)';
+        const panel = (s) => ({ position: 'fixed', background: shade, zIndex: 10050, ...s });
+
+        return (
+            <>
+                {box ? (
+                    <>
+                        <div style={panel({ top: 0, left: 0, width: '100%', height: Math.max(0, box.top) })} />
+                        <div style={panel({ top: box.top + box.height, left: 0, width: '100%', height: Math.max(0, vh - box.top - box.height) })} />
+                        <div style={panel({ top: box.top, left: 0, width: Math.max(0, box.left), height: box.height })} />
+                        <div style={panel({ top: box.top, left: box.left + box.width, width: Math.max(0, vw - box.left - box.width), height: box.height })} />
+                        <div className="tour-ring" style={{ position: 'fixed', top: box.top, left: box.left, width: box.width, height: box.height, border: '2px solid #818cf8', borderRadius: '12px', zIndex: 10051, pointerEvents: 'none' }} />
+                    </>
+                ) : (
+                    <div style={panel({ inset: 0, width: '100%', height: '100%' })} />
+                )}
+
+                <div style={{
+                    position: 'fixed', top: tip.top, left: tip.left, width: TOUR_TIP_WIDTH,
+                    background: 'white', borderRadius: '14px', zIndex: 10052,
+                    boxShadow: '0 24px 60px rgba(15,23,42,0.28)', padding: '20px 22px',
+                    animation: 'scaleIn 0.18s ease',
+                }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px', gap: '10px' }}>
+                        <span style={{ display: 'flex', alignItems: 'center', gap: '7px', fontSize: '0.67rem', fontWeight: 700, letterSpacing: '0.08em', textTransform: 'uppercase', color: '#4F46E5' }}>
+                            <Sparkles size={13} /> What's new
+                        </span>
+                        <button onClick={endTour} title="Close tour"
+                            style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#94a3b8', padding: '2px', display: 'flex' }}>
+                            <X size={16} />
+                        </button>
+                    </div>
+
+                    <h3 style={{ fontSize: '1.02rem', fontWeight: 800, color: '#0F172A', margin: '0 0 8px', letterSpacing: '-0.01em' }}>{step.title}</h3>
+                    <p style={{ fontSize: '0.845rem', color: '#475569', margin: 0, lineHeight: 1.55 }}>{step.body}</p>
+
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', marginTop: '18px' }}>
+                        <div style={{ display: 'flex', gap: '4px' }}>
+                            {tourSteps.map((s, i) => (
+                                <span key={s.id} style={{ width: i === tourStep ? '16px' : '5px', height: '5px', borderRadius: '999px', background: i === tourStep ? '#4F46E5' : '#e2e8f0', transition: 'all 0.2s ease' }} />
+                            ))}
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            {tourStep > 0 && (
+                                <button onClick={tourBack}
+                                    style={{ display: 'flex', alignItems: 'center', gap: '3px', padding: '7px 12px', background: 'white', border: '1px solid #e2e8f0', borderRadius: '8px', cursor: 'pointer', fontSize: '0.8rem', fontWeight: 600, color: '#475569', fontFamily: 'inherit' }}>
+                                    <ChevronLeft size={14} /> Back
+                                </button>
+                            )}
+                            <button onClick={endTour}
+                                style={{ padding: '7px 12px', background: 'none', border: 'none', cursor: 'pointer', fontSize: '0.8rem', fontWeight: 600, color: '#94a3b8', fontFamily: 'inherit' }}>
+                                Skip
+                            </button>
+                            <button onClick={tourNext}
+                                style={{ display: 'flex', alignItems: 'center', gap: '3px', padding: '7px 15px', background: '#4F46E5', color: 'white', border: 'none', borderRadius: '8px', cursor: 'pointer', fontSize: '0.8rem', fontWeight: 700, fontFamily: 'inherit' }}>
+                                {tourStep === tourSteps.length - 1 ? 'Finish' : 'Next'}
+                                {tourStep < tourSteps.length - 1 && <ChevronRight size={14} />}
+                            </button>
+                        </div>
+                    </div>
+
+                    <p style={{ margin: '12px 0 0', fontSize: '0.68rem', color: '#cbd5e1', textAlign: 'center' }}>
+                        Step {tourStep + 1} of {tourSteps.length} · arrow keys to move, Esc to close
+                    </p>
+                </div>
+            </>
+        );
+    };
+
     // NEW SINGLE RETURN
     return (
         <>
@@ -2957,6 +3293,8 @@ export default function AdminPortal() {
                 @keyframes slideInRight { from { transform: translateX(100%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
                 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
                 @keyframes scaleIn { from { transform: scale(0.95); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+                @keyframes tourPulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(129,140,248,0.55); } 50% { box-shadow: 0 0 0 7px rgba(129,140,248,0); } }
+                .tour-ring { animation: tourPulse 1.9s ease-out infinite; }
                 .form-card { transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease; }
                 .form-card:hover { transform: translateY(-2px); box-shadow: 0 8px 24px rgba(15,23,42,0.09) !important; border-color: #c7d2fe !important; }
                 .form-card:hover .form-card-cta { gap: 6px !important; }
@@ -2991,6 +3329,7 @@ export default function AdminPortal() {
             <StudentLookupPanel />
             <AuditLogPanel />
             <ArchivedPanel />
+            {renderTour()}
 
             <div style={{ minHeight: '100vh', background: '#F8FAFC', fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif' }}>
 
@@ -3000,7 +3339,7 @@ export default function AdminPortal() {
                         <img src="/logo.png" alt="Logo" style={{ height: '28px', width: '28px', objectFit: 'contain' }} />
                         <span style={{ color: 'white', fontWeight: 700, fontSize: '0.82rem', whiteSpace: 'nowrap' }}>Exam Services Admin</span>
                     </div>
-                    <div style={{ flex: 1, maxWidth: '320px', position: 'relative' }}>
+                    <div data-tour="search" style={{ flex: 1, maxWidth: '320px', position: 'relative' }}>
                         <Search size={13} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: '#64748b', pointerEvents: 'none' }} />
                         <input type="text" value={searchQuery} onChange={e => setSearchQuery(e.target.value)}
                             placeholder="Search by name, App ID, Reg No..."
@@ -3025,6 +3364,10 @@ export default function AdminPortal() {
                     <button onClick={() => setShowActivityPanel(true)}
                         style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '5px 12px', background: 'transparent', color: '#94a3b8', border: '1px solid rgba(255,255,255,0.12)', borderRadius: '6px', cursor: 'pointer', fontSize: '0.75rem', fontWeight: 500, fontFamily: 'inherit', flexShrink: 0 }}>
                         🕐 Activity
+                    </button>
+                    <button onClick={startTour} title="Take a tour of the new admin portal"
+                        style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '5px 12px', background: 'transparent', color: '#94a3b8', border: '1px solid rgba(255,255,255,0.12)', borderRadius: '6px', cursor: 'pointer', fontSize: '0.75rem', fontWeight: 500, fontFamily: 'inherit', flexShrink: 0 }}>
+                        <HelpCircle size={12} /> Tour
                     </button>
                     <span style={{ padding: '3px 10px', borderRadius: '12px', fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', background: adminRole === 'ug' ? '#1d4ed8' : adminRole === 'pg' ? '#7c3aed' : adminRole === 'phd' ? '#065f46' : '#1e293b', color: 'white', flexShrink: 0 }}>
                         {adminRole === 'ug' ? 'UG Team' : adminRole === 'pg' ? 'PG Team' : adminRole === 'phd' ? 'PhD Team' : 'Admin'}
@@ -3463,7 +3806,7 @@ export default function AdminPortal() {
 
                         {/* VIEW SWITCHER + ATTENTION BAND */}
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '16px', marginBottom: '20px', flexWrap: 'wrap' }}>
-                            <div style={{ display: 'flex', gap: '4px', background: '#eef2f7', borderRadius: '10px', padding: '4px' }}>
+                            <div data-tour="viewswitch" style={{ display: 'flex', gap: '4px', background: '#eef2f7', borderRadius: '10px', padding: '4px' }}>
                                 {[{ key: 'queues', label: 'Queues', Icon: LayoutGrid }, { key: 'analytics', label: 'Analytics', Icon: TrendingUp }].map(v => (
                                     <button key={v.key} onClick={() => setAdminView(v.key)}
                                         style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '7px 16px', fontSize: '0.82rem', fontWeight: 600, border: 'none', borderRadius: '7px', cursor: 'pointer', fontFamily: 'inherit', transition: 'all 0.15s', background: adminView === v.key ? 'white' : 'transparent', color: adminView === v.key ? '#0f172a' : '#64748b', boxShadow: adminView === v.key ? '0 1px 4px rgba(0,0,0,0.08)' : 'none' }}>
@@ -3491,7 +3834,7 @@ export default function AdminPortal() {
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
 
                             {/* KPI row */}
-                            <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+                            <div data-tour="analytics-kpi" style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
                                 {[
                                     { label: 'Avg Turnaround', value: fmtDays(overallTurnaround), hint: 'submission → completion', Icon: Timer, color: '#4F46E5' },
                                     { label: 'Closed', value: settledApps.length, hint: 'completed or dispatched', Icon: CheckCircle, color: '#10b981' },
@@ -3558,7 +3901,7 @@ export default function AdminPortal() {
                                     </div>
                                 </div>
 
-                                <div style={{ background: 'white', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 1px 3px rgba(0,0,0,0.05)', padding: '20px 24px' }}>
+                                <div data-tour="analytics-waiting" style={{ background: 'white', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 1px 3px rgba(0,0,0,0.05)', padding: '20px 24px' }}>
                                     <h3 style={{ fontSize: '0.95rem', fontWeight: 700, color: '#0F172A', margin: '0 0 4px' }}>Where work is waiting</h3>
                                     <p style={{ fontSize: '0.74rem', color: '#94a3b8', margin: '0 0 16px' }}>Open applications by stage, with average age</p>
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '11px' }}>
@@ -3637,7 +3980,7 @@ export default function AdminPortal() {
                         <>
                         {/* PRIORITY HEADER */}
                         {stats && (
-                            <div style={{ marginBottom: '20px' }}>
+                            <div data-tour="stats" style={{ marginBottom: '20px' }}>
                                 <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
                                     <div style={{ flex: '1 1 140px', background: 'white', borderRadius: '10px', border: '1px solid #e2e8f0', padding: '14px 16px', boxShadow: '0 1px 3px rgba(0,0,0,0.04)' }}>
                                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
@@ -3708,7 +4051,7 @@ export default function AdminPortal() {
                                 <>
                                     {/* Breadcrumb + form header */}
                                     <div style={{ marginBottom: '18px' }}>
-                                        <button onClick={() => { setActiveFormType(null); setStatusFilter('ALL'); setCurrentPage(1); }}
+                                        <button data-tour="back" onClick={() => { setActiveFormType(null); setStatusFilter('ALL'); setCurrentPage(1); }}
                                             style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: '#f1f5f9', border: '1px solid #e2e8f0', borderRadius: '6px', cursor: 'pointer', color: '#334155', fontSize: '0.8rem', fontWeight: 600, marginBottom: '16px', padding: '6px 14px', fontFamily: 'inherit' }}>
                                             <ArrowLeft size={14} /> All Services
                                         </button>
@@ -3726,7 +4069,7 @@ export default function AdminPortal() {
                                     </div>
 
                                     {/* Status tabs — only the stages this form uses */}
-                                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '18px' }}>
+                                    <div data-tour="tabs" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '18px' }}>
                                         {tabs.map(tab => (
                                             <button key={tab.value} onClick={() => { setStatusFilter(tab.value); setCurrentPage(1); }}
                                                 style={{
@@ -3745,7 +4088,7 @@ export default function AdminPortal() {
                                         ))}
                                     </div>
 
-                                    <div style={{ background: 'white', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 1px 3px rgba(0,0,0,0.05)', overflow: 'hidden' }}>
+                                    <div data-tour="table" style={{ background: 'white', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 1px 3px rgba(0,0,0,0.05)', overflow: 'hidden' }}>
                                         <div style={{ padding: '18px 24px', borderBottom: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
                                             <h3 style={{ fontSize: '1rem', fontWeight: 700, color: '#0F172A', margin: 0 }}>Applications</h3>
                                             <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
@@ -3781,7 +4124,7 @@ export default function AdminPortal() {
                                 <h2 style={{ fontSize: '1.05rem', fontWeight: 700, color: '#0F172A', margin: 0 }}>Services</h2>
                                 <p style={{ fontSize: '0.76rem', color: '#94a3b8', margin: 0 }}>Open a service to work its queue</p>
                             </div>
-                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))', gap: '16px' }}>
+                            <div data-tour="services" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))', gap: '16px' }}>
                                 {sortedFormTypeCards.map(card => {
                                     const cat = CATEGORY_COLORS[card.category];
                                     const segments = [
@@ -3809,6 +4152,7 @@ export default function AdminPortal() {
                                                 </div>
                                                 {adminRole === 'admin' && (
                                                     <button
+                                                        data-tour="cardtoggle"
                                                         onClick={(e) => { e.stopPropagation(); toggleForm(card.settingsId, card.short); }}
                                                         title={card.isActive ? 'Form is open to students — click to close' : 'Form is closed to students — click to open'}
                                                         style={{
@@ -3882,7 +4226,7 @@ export default function AdminPortal() {
 
                     {/* ASIDE — Quick Actions only (admin only) */}
                     <aside style={{ width: adminRole === 'admin' ? '260px' : '0', flexShrink: 0, display: adminRole === 'admin' ? 'flex' : 'none', flexDirection: 'column', gap: '16px' }}>
-                        {adminRole === 'admin' && <div style={{ background: 'white', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 1px 3px rgba(0,0,0,0.04)', padding: '16px' }}>
+                        {adminRole === 'admin' && <div data-tour="quickactions" style={{ background: 'white', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 1px 3px rgba(0,0,0,0.04)', padding: '16px' }}>
                             <h3 style={{ fontSize: '0.85rem', fontWeight: 700, color: '#0f172a', margin: '0 0 12px' }}>Quick Actions</h3>
                             <button onClick={() => { setShowExportModal(true); setExportSearch(''); }}
                                 style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', padding: '8px 14px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px', cursor: 'pointer', fontSize: '0.8rem', fontWeight: 600, color: '#334155', fontFamily: 'inherit' }}>
