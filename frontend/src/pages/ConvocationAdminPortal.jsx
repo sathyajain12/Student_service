@@ -48,6 +48,12 @@ const STATUS_COLORS = {
 };
 
 const DEGREE = ['Undergraduate', 'Postgraduate', 'Professional', 'Doctor of Philosophy'];
+
+const DEFAULT_REJECT_REASONS = {
+    'Undergraduate': 'You have not enclosed a Photocopy of Intermediate Pass Certificate.',
+    'Postgraduate': 'You have not enclosed a Photocopy of UG Pass Certificate.',
+    'Professional': 'You have not enclosed a Photocopy of UG Pass Certificate.',
+};
 const CAMPUSES = ['Prasanthi Nilayam Campus', 'Anantapur Campus', 'Brindavan Campus', 'Nandigiri Campus'];
 
 const PROGRAMME_MAP = {
@@ -985,7 +991,7 @@ export default function ConvocationAdminPortal() {
                         <div style={{ display: 'flex', gap: '12px', alignItems: 'center', marginBottom: '20px', flexWrap: 'wrap' }}>
                             <div style={{ position: 'relative', flex: 1, minWidth: '260px' }}>
                                 <span style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#718096', display: 'flex' }}><IconSearch size={15} color="#718096" /></span>
-                                <input value={searchQuery} onChange={e => { setSearchQuery(e.target.value); setCurrentPage(1); }} placeholder="Quick search applications..."
+                                <input value={searchQuery} onChange={e => { setSearchQuery(e.target.value); setCurrentPage(1); }} placeholder="Search by name, reg. no, application ID or email..."
                                     style={{ width: '100%', padding: '10px 12px 10px 36px', border: 'none', borderRadius: '12px', fontSize: '0.88rem', outline: 'none', boxSizing: 'border-box', background: '#dde1e7', color: '#2d3748', boxShadow: 'inset 4px 4px 8px #b2bec9, inset -4px -4px 8px #ffffff' }} />
                             </div>
                             <NeuSelect
@@ -1095,7 +1101,12 @@ export default function ConvocationAdminPortal() {
                                                     <td style={{ padding: '12px 16px', color: '#4a5568', whiteSpace: 'nowrap' }}>{(app.campus || '—').replace(' Campus', '')}</td>
                                                     <td style={{ padding: '12px 16px', color: '#4a5568', whiteSpace: 'nowrap' }}>{app.attendance_type || '—'}</td>
                                                     <td style={{ padding: '12px 16px' }}><StatusBadge status={app.status} /></td>
-                                                    <td style={{ padding: '12px 16px', color: '#64748b', whiteSpace: 'nowrap', fontSize: '0.82rem' }}>{fmtDate(app.created_at)}</td>
+                                                    <td style={{ padding: '12px 16px', color: '#64748b', whiteSpace: 'nowrap', fontSize: '0.82rem' }}>
+                                                        {fmtDate(app.created_at)}
+                                                        {!!app.is_reapplied && (
+                                                            <span style={{ display: 'block', color: '#b45309', fontWeight: '700', fontSize: '0.68rem', letterSpacing: '0.02em', marginTop: '2px' }}>Re-applied</span>
+                                                        )}
+                                                    </td>
                                                 </tr>
                                             ))}
                                         </tbody>
@@ -1168,6 +1179,9 @@ export default function ConvocationAdminPortal() {
                                                 <div key={label}>
                                                     <p style={{ margin: '0 0 3px', fontSize: '0.7rem', fontWeight: '700', color: '#718096', textTransform: 'uppercase', letterSpacing: '0.07em' }}>{label}</p>
                                                     <p style={{ margin: 0, color: '#2d3748', fontWeight: '500', fontSize: '0.9rem', wordBreak: 'break-word' }}>{value || '—'}</p>
+                                                    {label === 'Submitted On' && !!appDetails?.is_reapplied && (
+                                                        <p style={{ margin: '3px 0 0', color: '#b45309', fontWeight: '700', fontSize: '0.72rem' }}>Re-applied after rejection</p>
+                                                    )}
                                                 </div>
                                             ))}
                                         </div>
@@ -1200,10 +1214,12 @@ export default function ConvocationAdminPortal() {
                                     <p style={{ margin: '0 0 16px', fontSize: '0.7rem', fontWeight: '800', color: '#718096', letterSpacing: '0.08em', textTransform: 'uppercase' }}>Actions</p>
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                                         {selectedApp.status !== 'APPROVED' && (
-                                            <button onClick={() => setConfirmModal({ action: 'approve', label: 'Approve this application?' })} disabled={!!actionLoading}
+                                            <button onClick={() => setConfirmModal({ action: 'approve', label: 'Approve this application?' })}
+                                                disabled={!!actionLoading || selectedApp.status === 'REJECTED'}
+                                                title={selectedApp.status === 'REJECTED' ? 'Rejected applications can only be approved after the student re-applies' : undefined}
                                                 {...pressProps}
-                                                style={{ padding: '11px', background: '#dde1e7', color: '#15803d', border: 'none', borderRadius: '12px', fontWeight: '700', cursor: 'pointer', fontSize: '0.85rem', letterSpacing: '0.03em', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', transition: 'transform 0.1s ease', boxShadow: '4px 4px 8px #b2bec9, -4px -4px 8px #ffffff' }}>
-                                                <IconCheck size={15} color="#15803d" /> APPROVE
+                                                style={{ padding: '11px', background: '#dde1e7', color: selectedApp.status === 'REJECTED' ? '#a0aec0' : '#15803d', border: 'none', borderRadius: '12px', fontWeight: '700', cursor: selectedApp.status === 'REJECTED' ? 'not-allowed' : 'pointer', fontSize: '0.85rem', letterSpacing: '0.03em', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', transition: 'transform 0.1s ease', boxShadow: selectedApp.status === 'REJECTED' ? 'inset 2px 2px 4px #b2bec9, inset -2px -2px 4px #ffffff' : '4px 4px 8px #b2bec9, -4px -4px 8px #ffffff', opacity: selectedApp.status === 'REJECTED' ? 0.6 : 1 }}>
+                                                <IconCheck size={15} color={selectedApp.status === 'REJECTED' ? '#a0aec0' : '#15803d'} /> APPROVE
                                             </button>
                                         )}
                                         {selectedApp.status !== 'ARCHIVED' && (
@@ -1222,7 +1238,11 @@ export default function ConvocationAdminPortal() {
                                         )}
                                         {selectedApp.status !== 'REJECTED' && (
                                             <>
-                                                <button onClick={() => setShowRejectInput(s => !s)} disabled={!!actionLoading}
+                                                <button onClick={() => {
+                                                    const opening = !showRejectInput;
+                                                    setShowRejectInput(opening);
+                                                    if (opening) setRejectReason(DEFAULT_REJECT_REASONS[selectedApp.category] || '');
+                                                }} disabled={!!actionLoading}
                                                     {...pressProps}
                                                     style={{ padding: '11px', background: '#dde1e7', color: '#dc2626', border: 'none', borderRadius: '12px', fontWeight: '700', cursor: 'pointer', fontSize: '0.85rem', letterSpacing: '0.03em', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', transition: 'transform 0.1s ease', boxShadow: '4px 4px 8px #b2bec9, -4px -4px 8px #ffffff' }}>
                                                     <IconX size={15} color="#dc2626" /> REJECT
