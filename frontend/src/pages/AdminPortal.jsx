@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import DOMPurify from 'dompurify';
 import * as XLSX from 'xlsx';
-import { LogOut, FileText, Download, Users, Clock, CheckCircle, XCircle, ArrowLeft, RefreshCw, Upload, Trash2, Archive, X, AlertTriangle, Search, Eye } from 'lucide-react';
+import { LogOut, FileText, Download, Users, Clock, CheckCircle, XCircle, ArrowLeft, RefreshCw, Upload, Trash2, Archive, X, AlertTriangle, Search, Eye, GraduationCap, BarChart3, RotateCcw, UserCog, ScrollText, Award, LayoutGrid, ChevronRight, TrendingUp, Inbox, Timer, FileCheck, Send } from 'lucide-react';
 
 const API_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8787';
 
@@ -243,6 +243,50 @@ const getAuditActionStyle = (action) => {
     return { ...base, ...(colors[action] || colors.LOGIN) };
 };
 
+// ── Form-type catalogue ──────────────────────────────────────────────────────
+// One entry per service the portal handles. `settingsId` matches the key used by
+// /form-settings so a card can toggle its own form open/closed.
+const CATEGORY_COLORS = {
+    ACADEMIC: { fg: '#4F46E5', bg: '#eef2ff' },
+    EXAM:     { fg: '#ea580c', bg: '#fff7ed' },
+    DEGREE:   { fg: '#059669', bg: '#ecfdf5' },
+    RECORDS:  { fg: '#7c3aed', bg: '#f5f3ff' },
+};
+
+const FORM_META = [
+    { formType: 'Application for Duplicate Grade Card',                                      settingsId: 'duplicate-grade-card', short: 'Duplicate Grade Card',   category: 'ACADEMIC', Icon: FileText },
+    { formType: 'Application for CGPA to Percentage Conversion',                             settingsId: 'cgpa-conversion',      short: 'CGPA Conversion',        category: 'ACADEMIC', Icon: BarChart3 },
+    { formType: 'Application for Supplementary Examinations Registration',                   settingsId: 'supplementary-exam',   short: 'Supplementary Exam',     category: 'EXAM',     Icon: FileCheck },
+    { formType: 'Application for Duplicate Degree Certificate',                              settingsId: 'duplicate-degree',     short: 'Duplicate Degree',       category: 'DEGREE',   Icon: GraduationCap },
+    { formType: 'Application for Registration of Student Name change in the Institute Records', settingsId: 'name-change',       short: 'Name Change',            category: 'RECORDS',  Icon: UserCog },
+    { formType: 'Application for Repeating Examinations Registration (CIE and ESE)',         settingsId: 'repeat-paper',         short: 'Repeat Paper',           category: 'EXAM',     Icon: RotateCcw },
+    { formType: 'Application for Re-Totalling of Marks',                                     settingsId: 'retotaling',           short: 'Re-Totalling',           category: 'EXAM',     Icon: ScrollText },
+    { formType: 'Application for On-Request Degree Certificate',                             settingsId: 'on-request-degree',    short: 'On-Request Degree',      category: 'DEGREE',   Icon: Award },
+    { formType: 'Application for Migration Certificate',                                     settingsId: 'migration',            short: 'Migration',              category: 'ACADEMIC', Icon: Send },
+];
+
+// Canonical workflow order. A form only shows the stages it actually reaches —
+// tabs are built from the statuses present in that form's own applications.
+const STATUS_FLOW = [
+    { value: 'PENDING',              label: 'Application Received', color: '#f59e0b' },
+    { value: 'AWAITING_CAMPUS_EXAM', label: 'Awaiting Campus Exam', color: '#f97316' },
+    { value: 'AWAITING_DIRECTOR',    label: 'Awaiting Director',    color: '#8b5cf6' },
+    { value: 'DIRECTOR_COMMENTED',   label: 'Dir. Comments',        color: '#7c3aed' },
+    { value: 'APPROVED',             label: 'Approved',             color: '#10b981' },
+    { value: 'REJECTED',             label: 'Rejected',             color: '#ef4444' },
+    { value: 'DISPATCHED',           label: 'Dispatched',           color: '#0ea5e9' },
+    { value: 'COMPLETED',            label: 'Completed',            color: '#10b981' },
+];
+
+// DIRECTOR_APPROVED is folded into the Approved tab, matching the stats endpoint.
+const matchesStatusFilter = (filter, status) =>
+    filter === 'ALL' || status === filter || (filter === 'APPROVED' && status === 'DIRECTOR_APPROVED');
+
+const IN_PROGRESS_STATUSES = ['AWAITING_CAMPUS_EXAM', 'AWAITING_DIRECTOR', 'DIRECTOR_COMMENTED', 'APPROVED', 'DIRECTOR_APPROVED', 'DISPATCHED'];
+
+// Timestamps come back from D1 without a zone; they are UTC.
+const parseTs = (ts) => (ts ? new Date(ts.endsWith('Z') ? ts : ts + 'Z') : null);
+
 export default function AdminPortal() {
     const [token, setToken] = useState(localStorage.getItem(TOKEN_KEY) || '');
     const [isLoggedIn, setIsLoggedIn] = useState(!!localStorage.getItem(TOKEN_KEY));
@@ -276,6 +320,9 @@ export default function AdminPortal() {
     const [searchQuery, setSearchQuery] = useState('');
     const [currentPage, setCurrentPage] = useState(1);
     const [statusFilter, setStatusFilter] = useState('ALL');
+    // null = service dashboard (card grid); a form_type string = that form's workspace
+    const [activeFormType, setActiveFormType] = useState(null);
+    const [adminView, setAdminView] = useState('queues'); // 'queues' | 'analytics'
     const [colWidths, setColWidths] = useState(() => {
         const role = localStorage.getItem('adminRole') || 'admin';
         // admin has 260px sidebar so table is narrower — needs wider status column
@@ -2543,19 +2590,154 @@ export default function AdminPortal() {
     const campusBreakdown = CAMPUS_ORDER.map(c => ({ label: c, count: applications.filter(a => a.campus === c).length }));
 
 
+    // A global search spans every form type; otherwise the list is scoped to the
+    // open form workspace.
+    const isSearching = searchQuery.trim().length > 0;
+
     const filteredApplications = (() => {
         let list = applications
+            .filter(a => isSearching || !activeFormType || a.form_type === activeFormType)
             .filter(a => {
-                if (!searchQuery.trim()) return true;
+                if (!isSearching) return true;
                 const q = searchQuery.toLowerCase();
                 return [a.id, a.applicant_name, a.reg_no, a.student_email, a.form_type, a.campus, a.status]
                     .some(f => f?.toLowerCase().includes(q));
             })
-            .filter(a => statusFilter === 'ALL' || a.status === statusFilter || (statusFilter === 'APPROVED' && a.status === 'DIRECTOR_APPROVED'))
-            .filter(a => campusFilter === 'ALL' || a.campus === campusFilter);
+            // A search is a deliberate override: it ignores the workspace's
+            // status/campus filters so a hit is never silently filtered away.
+            .filter(a => isSearching || matchesStatusFilter(statusFilter, a.status))
+            .filter(a => isSearching || campusFilter === 'ALL' || a.campus === campusFilter);
         return urgencySort ? sortByUrgency(list)
             : list.sort((a, b) => new Date((b.created_at || '') + 'Z') - new Date((a.created_at || '') + 'Z'));
     })();
+
+    // ── Per-form-type card metrics ───────────────────────────────────────────
+    const isOverdue = (a) => {
+        if (!['PENDING', 'AWAITING_DIRECTOR', 'AWAITING_CAMPUS_EXAM'].includes(a.status)) return false;
+        const created = parseTs(a.created_at);
+        return created ? (Date.now() - created.getTime()) / 86400000 >= 3 : false;
+    };
+
+    const formTypeCards = FORM_META
+        .map(meta => {
+            const apps = applications.filter(a => a.form_type === meta.formType);
+            const oldestPending = apps
+                .filter(a => ['PENDING', 'AWAITING_DIRECTOR', 'AWAITING_CAMPUS_EXAM'].includes(a.status))
+                .reduce((oldest, a) => {
+                    const t = parseTs(a.created_at);
+                    return !oldest || (t && t < oldest) ? t : oldest;
+                }, null);
+            return {
+                ...meta,
+                total: apps.length,
+                pending: apps.filter(a => a.status === 'PENDING').length,
+                inProgress: apps.filter(a => IN_PROGRESS_STATUSES.includes(a.status)).length,
+                completed: apps.filter(a => a.status === 'COMPLETED').length,
+                rejected: apps.filter(a => a.status === 'REJECTED').length,
+                overdue: apps.filter(isOverdue).length,
+                oldestPending,
+                isActive: formSettings?.[meta.settingsId] !== false,
+            };
+        })
+        // Role-scoped accounts never receive some form types at all — hide those cards
+        // rather than showing permanently empty queues.
+        .filter(c => c.total > 0 || adminRole === 'admin');
+
+    const sortedFormTypeCards = [...formTypeCards].sort((a, b) => {
+        if (b.overdue !== a.overdue) return b.overdue - a.overdue;
+        if (b.pending !== a.pending) return b.pending - a.pending;
+        return b.total - a.total;
+    });
+
+    const attentionTotal = formTypeCards.reduce((s, c) => s + c.overdue, 0);
+    const oldestOverall = formTypeCards.reduce((oldest, c) => (
+        c.oldestPending && (!oldest || c.oldestPending < oldest) ? c.oldestPending : oldest
+    ), null);
+
+    // ── Analytics ────────────────────────────────────────────────────────────
+    const turnaroundDays = (a) => {
+        const start = parseTs(a.created_at), end = parseTs(a.updated_at);
+        if (!start || !end) return null;
+        const days = (end.getTime() - start.getTime()) / 86400000;
+        return days >= 0 ? days : null;
+    };
+    const avg = (nums) => (nums.length ? nums.reduce((s, n) => s + n, 0) / nums.length : null);
+    const fmtDays = (d) => (d == null ? '—' : d < 1 ? `${Math.round(d * 24)} hr` : `${d.toFixed(1)} d`);
+
+    const settledApps = applications.filter(a => ['COMPLETED', 'DISPATCHED'].includes(a.status));
+    const overallTurnaround = avg(settledApps.map(turnaroundDays).filter(d => d != null));
+
+    const analyticsByForm = FORM_META.map(meta => {
+        const apps = applications.filter(a => a.form_type === meta.formType);
+        const settled = apps.filter(a => ['COMPLETED', 'DISPATCHED'].includes(a.status));
+        const rejected = apps.filter(a => a.status === 'REJECTED').length;
+        const decided = settled.length + rejected;
+        return {
+            ...meta,
+            total: apps.length,
+            settled: settled.length,
+            rejected,
+            rejectionRate: decided ? (rejected / decided) * 100 : null,
+            avgDays: avg(settled.map(turnaroundDays).filter(d => d != null)),
+        };
+    }).filter(r => r.total > 0);
+
+    const analyticsByCampus = CAMPUS_ORDER.map(campus => {
+        const apps = applications.filter(a => a.campus === campus);
+        const settled = apps.filter(a => ['COMPLETED', 'DISPATCHED'].includes(a.status));
+        return {
+            campus,
+            total: apps.length,
+            pending: apps.filter(a => ['PENDING', 'AWAITING_DIRECTOR', 'AWAITING_CAMPUS_EXAM'].includes(a.status)).length,
+            completed: settled.length,
+            avgDays: avg(settled.map(turnaroundDays).filter(d => d != null)),
+        };
+    }).filter(r => r.total > 0);
+
+    // Submissions vs. closures per week, most recent 12 weeks (weeks start Monday).
+    const weeklyVolume = (() => {
+        const weekStart = (d) => {
+            const x = new Date(d);
+            x.setHours(0, 0, 0, 0);
+            x.setDate(x.getDate() - ((x.getDay() + 6) % 7));
+            return x;
+        };
+        const thisWeek = weekStart(new Date());
+        const weeks = Array.from({ length: 12 }, (_, i) => {
+            const start = new Date(thisWeek);
+            start.setDate(start.getDate() - (11 - i) * 7);
+            const end = new Date(start);
+            end.setDate(end.getDate() + 7);
+            return { start, end, submitted: 0, closed: 0 };
+        });
+        const bucketFor = (ts) => {
+            const t = parseTs(ts);
+            if (!t) return null;
+            return weeks.find(w => t >= w.start && t < w.end) || null;
+        };
+        applications.forEach(a => {
+            const sub = bucketFor(a.created_at);
+            if (sub) sub.submitted += 1;
+            if (['COMPLETED', 'DISPATCHED'].includes(a.status)) {
+                const cls = bucketFor(a.updated_at);
+                if (cls) cls.closed += 1;
+            }
+        });
+        return weeks;
+    })();
+
+    // Where work is actually stuck: average age of everything still open, by stage.
+    const stageBacklog = STATUS_FLOW
+        .filter(s => !['COMPLETED', 'REJECTED'].includes(s.value))
+        .map(stage => {
+            const apps = applications.filter(a => matchesStatusFilter(stage.value, a.status));
+            const ages = apps.map(a => {
+                const t = parseTs(a.created_at);
+                return t ? (Date.now() - t.getTime()) / 86400000 : null;
+            }).filter(d => d != null);
+            return { ...stage, count: apps.length, avgAge: avg(ages) };
+        })
+        .filter(s => s.count > 0);
 
     const sparklineAll = getSparklineData(applications);
     const sparklinePending = getSparklineData(applications.filter(a => a.status === 'PENDING'));
@@ -2624,6 +2806,149 @@ export default function AdminPortal() {
         );
     };
 
+    // Shared row table — used by the per-form workspace and by global search
+    // results. `showFormType` swaps the Form Type column for Reg No, since inside
+    // a workspace every row is the same form.
+    const renderApplicationsTable = (list, { showFormType = false, emptyLabel = 'No applications found' } = {}) => {
+        const PAGE_SIZE = 10;
+        const totalPages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
+        const safePage = Math.min(currentPage, totalPages);
+        const paged = list.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+
+        const thStyle = { padding: '12px 20px', textAlign: 'left', fontSize: '0.72rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em', borderBottom: '1px solid #e2e8f0', background: '#f8fafc', whiteSpace: 'nowrap', position: 'relative', userSelect: 'none' };
+        const tdStyle = { padding: '14px 20px', fontSize: '0.875rem', color: '#334155', borderBottom: '1px solid #f1f5f9', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
+
+        const startColResize = (colIndex, e) => {
+            e.preventDefault();
+            const startX = e.clientX;
+            const startWidth = colWidths[colIndex];
+            colDragRef.current = { colIndex, startX, startWidth };
+            const onMove = (ev) => {
+                if (!colDragRef.current) return;
+                const delta = ev.clientX - colDragRef.current.startX;
+                const newWidth = Math.max(60, colDragRef.current.startWidth + delta);
+                setColWidths(prev => { const next = [...prev]; next[colDragRef.current.colIndex] = newWidth; return next; });
+            };
+            const onUp = () => { colDragRef.current = null; window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); };
+            window.addEventListener('mousemove', onMove);
+            window.addEventListener('mouseup', onUp);
+        };
+
+        const ResizeHandle = ({ idx }) => (
+            <div onMouseDown={(e) => startColResize(idx, e)} style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: '5px', cursor: 'col-resize', zIndex: 1 }}
+                onMouseEnter={e => e.currentTarget.style.background = '#cbd5e1'}
+                onMouseLeave={e => e.currentTarget.style.background = 'transparent'} />
+        );
+
+        const headers = showFormType
+            ? ['ID', 'Form Type', 'Applicant', 'Campus', 'Status', 'Date', 'Action']
+            : ['ID', 'Applicant', 'Reg No', 'Campus', 'Status', 'Date', 'Action'];
+
+        return (
+            <>
+                <div style={{ overflowX: 'auto' }}>
+                    <table style={{ tableLayout: 'fixed', width: '100%', minWidth: colWidths.reduce((a, b) => a + b, 0), borderCollapse: 'collapse' }}>
+                        <colgroup>{colWidths.map((w, i) => <col key={i} style={{ width: w }} />)}</colgroup>
+                        <thead>
+                            <tr>
+                                {headers.map((label, i) => (
+                                    <th key={label} style={thStyle}>{label}{i < 6 && <ResizeHandle idx={i} />}</th>
+                                ))}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {paged.map((app) => (
+                                <tr key={app.id} className="dash-row" style={{ borderLeft: `4px solid ${getCampusColor(app.campus)}` }}>
+                                    <td style={{ ...tdStyle, fontFamily: 'monospace', fontSize: '0.78rem', color: '#64748b' }}>{app.id}</td>
+                                    {showFormType && (
+                                        <td style={{ ...tdStyle, fontWeight: 500, whiteSpace: 'normal', lineHeight: '1.3' }} title={app.form_type}>{app.form_type}</td>
+                                    )}
+                                    <td style={{ ...tdStyle, fontWeight: 600, color: '#0F172A' }} title={app.applicant_name}>{app.applicant_name}</td>
+                                    {!showFormType && (
+                                        <td style={{ ...tdStyle, fontFamily: 'monospace', fontSize: '0.8rem', color: '#475569' }} title={app.reg_no}>{app.reg_no || '—'}</td>
+                                    )}
+                                    <td style={tdStyle} title={app.campus}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                            <div style={{ width: '8px', height: '8px', borderRadius: '50%', background: getCampusColor(app.campus), flexShrink: 0 }} />
+                                            <span>{(app.campus || '—').replace(' Campus', '')}</span>
+                                        </div>
+                                    </td>
+                                    <td style={tdStyle}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                            <span style={getStatusStyle(app.status)}>{app.status}</span>
+                                            {(() => {
+                                                const badge = getAgeBadge(app);
+                                                if (!badge) return null;
+                                                return (
+                                                    <span style={{
+                                                        fontSize: '0.68rem', fontWeight: 700, padding: '2px 7px',
+                                                        borderRadius: '999px', background: badge.bg,
+                                                        color: badge.color, border: `1px solid ${badge.border}`,
+                                                        whiteSpace: 'nowrap'
+                                                    }}>{badge.label}</span>
+                                                );
+                                            })()}
+                                        </div>
+                                    </td>
+                                    <td style={{ ...tdStyle, color: '#64748b' }}>{new Date(app.created_at + 'Z').toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}</td>
+                                    <td style={{ ...tdStyle, padding: '12px 10px', overflow: 'visible' }}>
+                                        <button
+                                            onClick={() => fetchAppDetails(app.id)}
+                                            style={{ padding: '5px 12px', background: 'white', color: '#334155', border: '1px solid #e2e8f0', borderRadius: '6px', cursor: 'pointer', fontSize: '0.8rem', fontWeight: 600, fontFamily: 'inherit', transition: 'all 0.15s ease', whiteSpace: 'nowrap' }}
+                                            onMouseEnter={e => { e.currentTarget.style.background = '#f8fafc'; e.currentTarget.style.borderColor = '#94a3b8'; }}
+                                            onMouseLeave={e => { e.currentTarget.style.background = 'white'; e.currentTarget.style.borderColor = '#e2e8f0'; }}
+                                        >
+                                            View
+                                        </button>
+                                    </td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+
+                    {list.length === 0 && (
+                        <p style={{ textAlign: 'center', padding: '48px', color: '#94a3b8', fontSize: '0.9rem' }}>{emptyLabel}</p>
+                    )}
+                </div>
+                {list.length > 0 && (
+                    <div style={{ padding: '12px 24px', background: '#f8fafc', borderTop: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                        <p style={{ fontSize: '0.75rem', color: '#94a3b8', margin: 0, fontWeight: 500 }}>
+                            Showing {(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, list.length)} of {list.length} applications
+                        </p>
+                        {totalPages > 1 && (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                <button
+                                    onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                                    disabled={safePage === 1}
+                                    style={{ padding: '5px 12px', fontSize: '0.78rem', fontWeight: 600, background: 'white', border: '1px solid #e2e8f0', borderRadius: '6px', cursor: safePage === 1 ? 'not-allowed' : 'pointer', color: safePage === 1 ? '#cbd5e1' : '#334155', fontFamily: 'inherit' }}
+                                >← Prev</button>
+                                <span style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 500, minWidth: '80px', textAlign: 'center' }}>
+                                    Page {safePage} of {totalPages}
+                                </span>
+                                <button
+                                    onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+                                    disabled={safePage === totalPages}
+                                    style={{ padding: '5px 12px', fontSize: '0.78rem', fontWeight: 600, background: 'white', border: '1px solid #e2e8f0', borderRadius: '6px', cursor: safePage === totalPages ? 'not-allowed' : 'pointer', color: safePage === totalPages ? '#cbd5e1' : '#334155', fontFamily: 'inherit' }}
+                                >Next →</button>
+                            </div>
+                        )}
+                    </div>
+                )}
+            </>
+        );
+    };
+
+    // Horizontal bar row used across the analytics view.
+    const MetricBar = ({ label, value, max, display, color = '#4F46E5' }) => (
+        <div style={{ display: 'grid', gridTemplateColumns: '150px 1fr 62px', alignItems: 'center', gap: '12px' }}>
+            <span style={{ fontSize: '0.78rem', color: '#475569', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={label}>{label}</span>
+            <div style={{ height: '8px', background: '#f1f5f9', borderRadius: '999px', overflow: 'hidden' }}>
+                <div style={{ height: '100%', width: `${max > 0 ? Math.max((value / max) * 100, value > 0 ? 3 : 0) : 0}%`, background: color, borderRadius: '999px', transition: 'width 0.3s ease' }} />
+            </div>
+            <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#0f172a', textAlign: 'right' }}>{display}</span>
+        </div>
+    );
+
     // NEW SINGLE RETURN
     return (
         <>
@@ -2632,6 +2957,10 @@ export default function AdminPortal() {
                 @keyframes slideInRight { from { transform: translateX(100%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
                 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
                 @keyframes scaleIn { from { transform: scale(0.95); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+                .form-card { transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease; }
+                .form-card:hover { transform: translateY(-2px); box-shadow: 0 8px 24px rgba(15,23,42,0.09) !important; border-color: #c7d2fe !important; }
+                .form-card:hover .form-card-cta { gap: 6px !important; }
+                .form-card-cta { transition: gap 0.15s ease; }
                 .dash-row:hover td { background: #f8fafc !important; }
                 .dash-row td { transition: background 0.15s; }
                 .dash-row { border-left-width: 4px; border-left-style: solid; }
@@ -3131,6 +3460,181 @@ export default function AdminPortal() {
                     ) : (
                         /* DASHBOARD VIEW */
                         <div style={{ padding: '28px 24px' }}>
+
+                        {/* VIEW SWITCHER + ATTENTION BAND */}
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '16px', marginBottom: '20px', flexWrap: 'wrap' }}>
+                            <div style={{ display: 'flex', gap: '4px', background: '#eef2f7', borderRadius: '10px', padding: '4px' }}>
+                                {[{ key: 'queues', label: 'Queues', Icon: LayoutGrid }, { key: 'analytics', label: 'Analytics', Icon: TrendingUp }].map(v => (
+                                    <button key={v.key} onClick={() => setAdminView(v.key)}
+                                        style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '7px 16px', fontSize: '0.82rem', fontWeight: 600, border: 'none', borderRadius: '7px', cursor: 'pointer', fontFamily: 'inherit', transition: 'all 0.15s', background: adminView === v.key ? 'white' : 'transparent', color: adminView === v.key ? '#0f172a' : '#64748b', boxShadow: adminView === v.key ? '0 1px 4px rgba(0,0,0,0.08)' : 'none' }}>
+                                        <v.Icon size={14} /> {v.label}
+                                    </button>
+                                ))}
+                            </div>
+                            {adminView === 'queues' && attentionTotal > 0 && (
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 14px', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '9px' }}>
+                                    <AlertTriangle size={15} color="#dc2626" />
+                                    <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#b91c1c' }}>
+                                        {attentionTotal} application{attentionTotal !== 1 ? 's' : ''} past the 3-day mark
+                                    </span>
+                                    {oldestOverall && (
+                                        <span style={{ fontSize: '0.78rem', color: '#dc2626', opacity: 0.85 }}>
+                                            · oldest waiting {Math.floor((Date.now() - oldestOverall.getTime()) / 86400000)} days
+                                        </span>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+
+                        {adminView === 'analytics' ? (
+                        /* ── ANALYTICS ────────────────────────────────────── */
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+
+                            {/* KPI row */}
+                            <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+                                {[
+                                    { label: 'Avg Turnaround', value: fmtDays(overallTurnaround), hint: 'submission → completion', Icon: Timer, color: '#4F46E5' },
+                                    { label: 'Closed', value: settledApps.length, hint: 'completed or dispatched', Icon: CheckCircle, color: '#10b981' },
+                                    { label: 'Open Now', value: applications.filter(a => !['COMPLETED', 'REJECTED'].includes(a.status)).length, hint: 'still in the pipeline', Icon: Inbox, color: '#f59e0b' },
+                                    { label: 'Overdue', value: attentionTotal, hint: 'open beyond 3 days', Icon: AlertTriangle, color: '#ef4444' },
+                                ].map(kpi => (
+                                    <div key={kpi.label} style={{ flex: '1 1 180px', background: 'white', borderRadius: '10px', border: '1px solid #e2e8f0', padding: '16px 18px', boxShadow: '0 1px 3px rgba(0,0,0,0.04)' }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+                                            <span style={{ fontSize: '0.7rem', fontWeight: 600, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>{kpi.label}</span>
+                                            <kpi.Icon size={15} color={kpi.color} />
+                                        </div>
+                                        <p style={{ fontSize: '1.6rem', fontWeight: 800, color: '#0f172a', margin: '0 0 4px' }}>{kpi.value}</p>
+                                        <p style={{ fontSize: '0.7rem', color: '#94a3b8', margin: 0 }}>{kpi.hint}</p>
+                                    </div>
+                                ))}
+                            </div>
+
+                            {/* Weekly volume */}
+                            <div style={{ background: 'white', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 1px 3px rgba(0,0,0,0.05)', padding: '20px 24px' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '18px', flexWrap: 'wrap', gap: '10px' }}>
+                                    <h3 style={{ fontSize: '0.95rem', fontWeight: 700, color: '#0F172A', margin: 0 }}>Volume — last 12 weeks</h3>
+                                    <div style={{ display: 'flex', gap: '14px' }}>
+                                        {[{ c: '#4F46E5', l: 'Submitted' }, { c: '#10b981', l: 'Closed' }].map(k => (
+                                            <span key={k.l} style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.74rem', color: '#64748b' }}>
+                                                <span style={{ width: '9px', height: '9px', borderRadius: '2px', background: k.c }} />{k.l}
+                                            </span>
+                                        ))}
+                                    </div>
+                                </div>
+                                {(() => {
+                                    const peak = Math.max(...weeklyVolume.map(w => Math.max(w.submitted, w.closed)), 1);
+                                    return (
+                                        <div style={{ display: 'flex', alignItems: 'flex-end', gap: '10px' }}>
+                                            {weeklyVolume.map((w, i) => (
+                                                <div key={i} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '7px' }}>
+                                                    <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'center', gap: '3px', height: '120px', width: '100%' }}>
+                                                        <div title={`${w.submitted} submitted`} style={{ width: '42%', height: `${(w.submitted / peak) * 100}%`, minHeight: w.submitted ? '3px' : 0, background: '#4F46E5', borderRadius: '3px 3px 0 0' }} />
+                                                        <div title={`${w.closed} closed`} style={{ width: '42%', height: `${(w.closed / peak) * 100}%`, minHeight: w.closed ? '3px' : 0, background: '#10b981', borderRadius: '3px 3px 0 0' }} />
+                                                    </div>
+                                                    <span style={{ fontSize: '0.62rem', color: '#94a3b8', whiteSpace: 'nowrap' }}>
+                                                        {w.start.getDate()}/{w.start.getMonth() + 1}
+                                                    </span>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    );
+                                })()}
+                            </div>
+
+                            {/* Turnaround + bottlenecks */}
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: '16px' }}>
+                                <div style={{ background: 'white', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 1px 3px rgba(0,0,0,0.05)', padding: '20px 24px' }}>
+                                    <h3 style={{ fontSize: '0.95rem', fontWeight: 700, color: '#0F172A', margin: '0 0 4px' }}>Turnaround by form type</h3>
+                                    <p style={{ fontSize: '0.74rem', color: '#94a3b8', margin: '0 0 16px' }}>Average time from submission to completion</p>
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '11px' }}>
+                                        {(() => {
+                                            const rows = analyticsByForm.filter(r => r.avgDays != null).sort((a, b) => b.avgDays - a.avgDays);
+                                            if (!rows.length) return <p style={{ fontSize: '0.8rem', color: '#94a3b8', margin: 0 }}>No completed applications yet.</p>;
+                                            const peak = Math.max(...rows.map(r => r.avgDays));
+                                            return rows.map(r => (
+                                                <MetricBar key={r.formType} label={r.short} value={r.avgDays} max={peak} display={fmtDays(r.avgDays)} color="#4F46E5" />
+                                            ));
+                                        })()}
+                                    </div>
+                                </div>
+
+                                <div style={{ background: 'white', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 1px 3px rgba(0,0,0,0.05)', padding: '20px 24px' }}>
+                                    <h3 style={{ fontSize: '0.95rem', fontWeight: 700, color: '#0F172A', margin: '0 0 4px' }}>Where work is waiting</h3>
+                                    <p style={{ fontSize: '0.74rem', color: '#94a3b8', margin: '0 0 16px' }}>Open applications by stage, with average age</p>
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '11px' }}>
+                                        {stageBacklog.length === 0
+                                            ? <p style={{ fontSize: '0.8rem', color: '#94a3b8', margin: 0 }}>Nothing is currently open.</p>
+                                            : (() => {
+                                                const peak = Math.max(...stageBacklog.map(s => s.count));
+                                                return stageBacklog.map(s => (
+                                                    <MetricBar key={s.value} label={s.label} value={s.count} max={peak} color={s.color}
+                                                        display={`${s.count} · ${fmtDays(s.avgAge)}`} />
+                                                ));
+                                            })()
+                                        }
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Rejection rate + campus table */}
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: '16px' }}>
+                                <div style={{ background: 'white', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 1px 3px rgba(0,0,0,0.05)', padding: '20px 24px' }}>
+                                    <h3 style={{ fontSize: '0.95rem', fontWeight: 700, color: '#0F172A', margin: '0 0 4px' }}>Rejection rate</h3>
+                                    <p style={{ fontSize: '0.74rem', color: '#94a3b8', margin: '0 0 16px' }}>Share of decided applications that were rejected</p>
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '11px' }}>
+                                        {(() => {
+                                            const rows = analyticsByForm.filter(r => r.rejectionRate != null).sort((a, b) => b.rejectionRate - a.rejectionRate);
+                                            if (!rows.length) return <p style={{ fontSize: '0.8rem', color: '#94a3b8', margin: 0 }}>No decisions recorded yet.</p>;
+                                            return rows.map(r => (
+                                                <MetricBar key={r.formType} label={r.short} value={r.rejectionRate} max={100} display={`${r.rejectionRate.toFixed(0)}%`} color="#ef4444" />
+                                            ));
+                                        })()}
+                                    </div>
+                                </div>
+
+                                <div style={{ background: 'white', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 1px 3px rgba(0,0,0,0.05)', overflow: 'hidden' }}>
+                                    <div style={{ padding: '20px 24px 14px' }}>
+                                        <h3 style={{ fontSize: '0.95rem', fontWeight: 700, color: '#0F172A', margin: '0 0 4px' }}>By campus</h3>
+                                        <p style={{ fontSize: '0.74rem', color: '#94a3b8', margin: 0 }}>Load and speed per campus</p>
+                                    </div>
+                                    <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                                        <thead>
+                                            <tr>
+                                                {['Campus', 'Total', 'Open', 'Closed', 'Avg'].map((h, i) => (
+                                                    <th key={h} style={{ padding: '9px 24px', textAlign: i === 0 ? 'left' : 'right', fontSize: '0.68rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em', background: '#f8fafc', borderTop: '1px solid #e2e8f0', borderBottom: '1px solid #e2e8f0' }}>{h}</th>
+                                                ))}
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {analyticsByCampus.map(r => (
+                                                <tr key={r.campus}>
+                                                    <td style={{ padding: '11px 24px', fontSize: '0.82rem', color: '#0f172a', fontWeight: 600, borderBottom: '1px solid #f1f5f9' }}>
+                                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
+                                                            <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: getCampusColor(r.campus) }} />
+                                                            {r.campus.replace(' Campus', '')}
+                                                        </span>
+                                                    </td>
+                                                    <td style={{ padding: '11px 24px', fontSize: '0.82rem', color: '#334155', textAlign: 'right', borderBottom: '1px solid #f1f5f9' }}>{r.total}</td>
+                                                    <td style={{ padding: '11px 24px', fontSize: '0.82rem', color: '#d97706', fontWeight: 600, textAlign: 'right', borderBottom: '1px solid #f1f5f9' }}>{r.pending}</td>
+                                                    <td style={{ padding: '11px 24px', fontSize: '0.82rem', color: '#059669', fontWeight: 600, textAlign: 'right', borderBottom: '1px solid #f1f5f9' }}>{r.completed}</td>
+                                                    <td style={{ padding: '11px 24px', fontSize: '0.82rem', color: '#334155', textAlign: 'right', borderBottom: '1px solid #f1f5f9' }}>{fmtDays(r.avgDays)}</td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                    {analyticsByCampus.length === 0 && (
+                                        <p style={{ textAlign: 'center', padding: '32px', color: '#94a3b8', fontSize: '0.85rem', margin: 0 }}>No campus data yet.</p>
+                                    )}
+                                </div>
+                            </div>
+
+                            <p style={{ fontSize: '0.72rem', color: '#94a3b8', margin: '4px 0 0', textAlign: 'center' }}>
+                                Turnaround is measured from submission to the last status change on completed or dispatched applications.
+                            </p>
+                        </div>
+                        ) : (
+                        /* ── QUEUES ───────────────────────────────────────── */
+                        <>
                         {/* PRIORITY HEADER */}
                         {stats && (
                             <div style={{ marginBottom: '20px' }}>
@@ -3165,212 +3669,216 @@ export default function AdminPortal() {
                             </div>
                         )}
 
-                    {/* Status filter tabs */}
-                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '20px' }}>
-                        {[
-                            { label: 'All',                  value: 'ALL',                  count: stats?.total,              color: '#4F46E5' },
-                            { label: 'Application Received', value: 'PENDING',              count: stats?.pending,            color: '#f59e0b' },
-                            { label: 'Awaiting Campus Exam', value: 'AWAITING_CAMPUS_EXAM', count: stats?.awaitingCampusExam, color: '#f97316' },
-                            { label: 'Awaiting Director',    value: 'AWAITING_DIRECTOR',    count: null,                      color: '#8b5cf6' },
-                            { label: 'Dir. Comments',        value: 'DIRECTOR_COMMENTED',   count: null,                      color: '#7c3aed' },
-                            { label: 'Approved',             value: 'APPROVED',             count: stats?.approved,           color: '#10b981' },
-                            { label: 'Rejected',             value: 'REJECTED',             count: stats?.rejected,           color: '#ef4444' },
-                            { label: 'Completed',            value: 'COMPLETED',            count: stats?.completed,          color: '#10b981' },
-                            { label: 'Dispatched',           value: 'DISPATCHED',           count: stats?.dispatched,         color: '#0ea5e9' },
-                        ].map(tab => (
-                            <button key={tab.value} onClick={() => setStatusFilter(tab.value)}
-                                style={{
-                                    padding: '6px 14px', borderRadius: '999px', fontSize: '0.8rem', fontWeight: 600,
-                                    border: statusFilter === tab.value ? `1.5px solid ${tab.color}` : '1.5px solid #e2e8f0',
-                                    background: statusFilter === tab.value ? tab.color : 'white',
-                                    color: statusFilter === tab.value ? 'white' : '#64748b',
-                                    cursor: 'pointer', fontFamily: 'inherit', transition: 'all 0.15s',
-                                    display: 'flex', alignItems: 'center', gap: '6px'
-                                }}>
-                                {tab.label}
-                                {tab.count != null && (
-                                    <span style={{ background: statusFilter === tab.value ? 'rgba(255,255,255,0.25)' : '#f1f5f9', borderRadius: '999px', padding: '1px 7px', fontSize: '0.72rem' }}>
-                                        {tab.count}
-                                    </span>
-                                )}
-                            </button>
-                        ))}
-                    </div>
-
-                    {/* TABLE + ACTIVITY PANEL */}
                     <div style={{ display: 'flex', gap: '20px', alignItems: 'flex-start' }}>
                     <div style={{ flex: 1, minWidth: 0 }}>
-                    {/* Applications Table */}
-                    <div style={{ background: 'white', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 1px 3px rgba(0,0,0,0.05)', overflow: 'hidden' }}>
-                        <div style={{ padding: '18px 24px', borderBottom: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                            <h3 style={{ fontSize: '1rem', fontWeight: 700, color: '#0F172A', margin: 0 }}>Recent Applications</h3>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                                {(() => {
-                                    const campuses = [...new Set(applications.map(a => a.campus).filter(Boolean))].sort();
-                                    return (
-                                        <select value={campusFilter} onChange={e => { setCampusFilter(e.target.value); setCurrentPage(1); }}
-                                            style={{ fontSize: '0.8rem', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '5px 10px', color: '#334155', background: 'white', fontFamily: 'inherit', cursor: 'pointer' }}>
-                                            <option value="ALL">All Campuses</option>
-                                            {campuses.map(c => <option key={c} value={c}>{c}</option>)}
-                                        </select>
-                                    );
-                                })()}
-                                {applications.length > 0 && (
-                                    <span style={{ fontSize: '0.8rem', color: '#94a3b8', fontWeight: 500 }}>{applications.length} total</span>
-                                )}
+
+                    {isSearching ? (
+                        /* ── GLOBAL SEARCH RESULTS (across every form type) ── */
+                        <div style={{ background: 'white', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 1px 3px rgba(0,0,0,0.05)', overflow: 'hidden' }}>
+                            <div style={{ padding: '18px 24px', borderBottom: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+                                <div>
+                                    <h3 style={{ fontSize: '1rem', fontWeight: 700, color: '#0F172A', margin: 0 }}>Search results</h3>
+                                    <p style={{ fontSize: '0.76rem', color: '#94a3b8', margin: '3px 0 0' }}>
+                                        {filteredApplications.length} match{filteredApplications.length !== 1 ? 'es' : ''} for “{searchQuery}” across all services
+                                    </p>
+                                </div>
+                                <button onClick={() => setSearchQuery('')}
+                                    style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '6px 14px', background: 'white', border: '1px solid #e2e8f0', borderRadius: '7px', cursor: 'pointer', fontSize: '0.78rem', fontWeight: 600, color: '#334155', fontFamily: 'inherit' }}>
+                                    <X size={13} /> Clear search
+                                </button>
                             </div>
+                            {renderApplicationsTable(filteredApplications, { showFormType: true, emptyLabel: `No applications match “${searchQuery}”` })}
                         </div>
 
-                        {(() => {
-                            const PAGE_SIZE = 10;
-                            const totalPages = Math.max(1, Math.ceil(filteredApplications.length / PAGE_SIZE));
-                            const safePage = Math.min(currentPage, totalPages);
-                            const pagedApplications = filteredApplications.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
-
-                            const thStyle = { padding: '12px 20px', textAlign: 'left', fontSize: '0.72rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em', borderBottom: '1px solid #e2e8f0', background: '#f8fafc', whiteSpace: 'nowrap', position: 'relative', userSelect: 'none' };
-                            const tdStyle = { padding: '14px 20px', fontSize: '0.875rem', color: '#334155', borderBottom: '1px solid #f1f5f9', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
-
-                            const startColResize = (colIndex, e) => {
-                                e.preventDefault();
-                                const startX = e.clientX;
-                                const startWidth = colWidths[colIndex];
-                                colDragRef.current = { colIndex, startX, startWidth };
-                                const onMove = (ev) => {
-                                    if (!colDragRef.current) return;
-                                    const delta = ev.clientX - colDragRef.current.startX;
-                                    const newWidth = Math.max(60, colDragRef.current.startWidth + delta);
-                                    setColWidths(prev => { const next = [...prev]; next[colDragRef.current.colIndex] = newWidth; return next; });
-                                };
-                                const onUp = () => { colDragRef.current = null; window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); };
-                                window.addEventListener('mousemove', onMove);
-                                window.addEventListener('mouseup', onUp);
-                            };
-
-                            const ResizeHandle = ({ idx }) => (
-                                <div onMouseDown={(e) => startColResize(idx, e)} style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: '5px', cursor: 'col-resize', zIndex: 1 }}
-                                    onMouseEnter={e => e.currentTarget.style.background = '#cbd5e1'}
-                                    onMouseLeave={e => e.currentTarget.style.background = 'transparent'} />
-                            );
-
+                    ) : activeFormType ? (
+                        /* ── PER-FORM WORKSPACE ─────────────────────────── */
+                        (() => {
+                            const meta = FORM_META.find(m => m.formType === activeFormType);
+                            const scoped = applications.filter(a => a.form_type === activeFormType);
+                            const cat = CATEGORY_COLORS[meta?.category] || CATEGORY_COLORS.ACADEMIC;
+                            const Icon = meta?.Icon || FileText;
+                            // Only the stages this form actually reaches get a tab.
+                            const tabs = [
+                                { value: 'ALL', label: 'All', color: '#4F46E5', count: scoped.length },
+                                ...STATUS_FLOW
+                                    .map(s => ({ ...s, count: scoped.filter(a => matchesStatusFilter(s.value, a.status)).length }))
+                                    .filter(s => s.count > 0),
+                            ];
                             return (
                                 <>
-                                    <div style={{ overflowX: 'auto' }}>
-                                        <table style={{ tableLayout: 'fixed', width: '100%', minWidth: colWidths.reduce((a, b) => a + b, 0), borderCollapse: 'collapse' }}>
-                                            <colgroup>{colWidths.map((w, i) => <col key={i} style={{ width: w }} />)}</colgroup>
-                                            <thead>
-                                                <tr>
-                                                    {['ID', 'Form Type', 'Applicant', 'Campus', 'Status', 'Date', 'Action'].map((label, i) => (
-                                                        <th key={label} style={thStyle}>{label}{i < 6 && <ResizeHandle idx={i} />}</th>
-                                                    ))}
-                                                </tr>
-                                            </thead>
-                                            <tbody>
-                                                {pagedApplications.map((app) => (
-                                                    <tr key={app.id} className="dash-row" style={{ borderLeft: `4px solid ${getCampusColor(app.campus)}` }}>
-                                                        <td style={{ ...tdStyle, fontFamily: 'monospace', fontSize: '0.78rem', color: '#64748b' }}>{app.id}</td>
-                                                        <td style={{ ...tdStyle, fontWeight: 500, whiteSpace: 'normal', lineHeight: '1.3' }} title={app.form_type}>{app.form_type}</td>
-                                                        <td style={{ ...tdStyle, fontWeight: 600, color: '#0F172A' }} title={app.applicant_name}>{app.applicant_name}</td>
-                                                        <td style={tdStyle} title={app.campus}><div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}><div style={{ width: '8px', height: '8px', borderRadius: '50%', background: getCampusColor(app.campus), flexShrink: 0 }} /><span>{(app.campus || '—').replace(' Campus', '')}</span></div></td>
-                                                        <td style={tdStyle}>
-                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                                                                <span style={getStatusStyle(app.status)}>{app.status}</span>
-                                                                {(() => {
-                                                                    const badge = getAgeBadge(app);
-                                                                    if (!badge) return null;
-                                                                    return (
-                                                                        <span style={{
-                                                                            fontSize: '0.68rem', fontWeight: 700, padding: '2px 7px',
-                                                                            borderRadius: '999px', background: badge.bg,
-                                                                            color: badge.color, border: `1px solid ${badge.border}`,
-                                                                            whiteSpace: 'nowrap'
-                                                                        }}>{badge.label}</span>
-                                                                    );
-                                                                })()}
-                                                            </div>
-                                                        </td>
-                                                        <td style={{ ...tdStyle, color: '#64748b' }}>{new Date(app.created_at + 'Z').toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}</td>
-                                                        <td style={{ ...tdStyle, padding: '12px 10px', overflow: 'visible' }}>
-                                                            <button
-                                                                onClick={() => fetchAppDetails(app.id)}
-                                                                style={{ padding: '5px 12px', background: 'white', color: '#334155', border: '1px solid #e2e8f0', borderRadius: '6px', cursor: 'pointer', fontSize: '0.8rem', fontWeight: 600, fontFamily: 'inherit', transition: 'all 0.15s ease', whiteSpace: 'nowrap' }}
-                                                                onMouseEnter={e => { e.currentTarget.style.background = '#f8fafc'; e.currentTarget.style.borderColor = '#94a3b8'; }}
-                                                                onMouseLeave={e => { e.currentTarget.style.background = 'white'; e.currentTarget.style.borderColor = '#e2e8f0'; }}
-                                                            >
-                                                                View
-                                                            </button>
-                                                        </td>
-                                                    </tr>
-                                                ))}
-                                            </tbody>
-                                        </table>
-
-                                        {applications.length === 0 && (
-                                            <p style={{ textAlign: 'center', padding: '48px', color: '#94a3b8', fontSize: '0.9rem' }}>No applications found</p>
-                                        )}
-                                        {applications.length > 0 && filteredApplications.length === 0 && (
-                                            <p style={{ textAlign: 'center', padding: '48px', color: '#94a3b8', fontSize: '0.9rem' }}>No applications match "{searchQuery}"</p>
-                                        )}
-                                    </div>
-                                    {applications.length > 0 && (
-                                        <div style={{ padding: '12px 24px', background: '#f8fafc', borderTop: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                                            <p style={{ fontSize: '0.75rem', color: '#94a3b8', margin: 0, fontWeight: 500 }}>
-                                                Showing {filteredApplications.length === 0 ? 0 : (safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, filteredApplications.length)} of {filteredApplications.length} applications
-                                            </p>
-                                            {totalPages > 1 && (
-                                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                                    <button
-                                                        onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
-                                                        disabled={safePage === 1}
-                                                        style={{ padding: '5px 12px', fontSize: '0.78rem', fontWeight: 600, background: 'white', border: '1px solid #e2e8f0', borderRadius: '6px', cursor: safePage === 1 ? 'not-allowed' : 'pointer', color: safePage === 1 ? '#cbd5e1' : '#334155', fontFamily: 'inherit' }}
-                                                    >← Prev</button>
-                                                    <span style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 500, minWidth: '80px', textAlign: 'center' }}>
-                                                        Page {safePage} of {totalPages}
-                                                    </span>
-                                                    <button
-                                                        onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
-                                                        disabled={safePage === totalPages}
-                                                        style={{ padding: '5px 12px', fontSize: '0.78rem', fontWeight: 600, background: 'white', border: '1px solid #e2e8f0', borderRadius: '6px', cursor: safePage === totalPages ? 'not-allowed' : 'pointer', color: safePage === totalPages ? '#cbd5e1' : '#334155', fontFamily: 'inherit' }}
-                                                    >Next →</button>
-                                                </div>
-                                            )}
+                                    {/* Breadcrumb + form header */}
+                                    <div style={{ marginBottom: '18px' }}>
+                                        <button onClick={() => { setActiveFormType(null); setStatusFilter('ALL'); setCurrentPage(1); }}
+                                            style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: '#f1f5f9', border: '1px solid #e2e8f0', borderRadius: '6px', cursor: 'pointer', color: '#334155', fontSize: '0.8rem', fontWeight: 600, marginBottom: '16px', padding: '6px 14px', fontFamily: 'inherit' }}>
+                                            <ArrowLeft size={14} /> All Services
+                                        </button>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
+                                            <div style={{ width: '44px', height: '44px', borderRadius: '11px', background: cat.bg, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                                                <Icon size={21} color={cat.fg} />
+                                            </div>
+                                            <div style={{ minWidth: 0 }}>
+                                                <h1 style={{ fontSize: '1.4rem', fontWeight: 800, color: '#0F172A', margin: 0, letterSpacing: '-0.02em' }}>
+                                                    {meta?.short || activeFormType}
+                                                </h1>
+                                                <p style={{ fontSize: '0.8rem', color: '#94a3b8', margin: '3px 0 0' }}>{activeFormType}</p>
+                                            </div>
                                         </div>
-                                    )}
+                                    </div>
+
+                                    {/* Status tabs — only the stages this form uses */}
+                                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '18px' }}>
+                                        {tabs.map(tab => (
+                                            <button key={tab.value} onClick={() => { setStatusFilter(tab.value); setCurrentPage(1); }}
+                                                style={{
+                                                    padding: '6px 14px', borderRadius: '999px', fontSize: '0.8rem', fontWeight: 600,
+                                                    border: statusFilter === tab.value ? `1.5px solid ${tab.color}` : '1.5px solid #e2e8f0',
+                                                    background: statusFilter === tab.value ? tab.color : 'white',
+                                                    color: statusFilter === tab.value ? 'white' : '#64748b',
+                                                    cursor: 'pointer', fontFamily: 'inherit', transition: 'all 0.15s',
+                                                    display: 'flex', alignItems: 'center', gap: '6px'
+                                                }}>
+                                                {tab.label}
+                                                <span style={{ background: statusFilter === tab.value ? 'rgba(255,255,255,0.25)' : '#f1f5f9', borderRadius: '999px', padding: '1px 7px', fontSize: '0.72rem' }}>
+                                                    {tab.count}
+                                                </span>
+                                            </button>
+                                        ))}
+                                    </div>
+
+                                    <div style={{ background: 'white', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 1px 3px rgba(0,0,0,0.05)', overflow: 'hidden' }}>
+                                        <div style={{ padding: '18px 24px', borderBottom: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+                                            <h3 style={{ fontSize: '1rem', fontWeight: 700, color: '#0F172A', margin: 0 }}>Applications</h3>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                                                {(() => {
+                                                    const campuses = [...new Set(scoped.map(a => a.campus).filter(Boolean))].sort();
+                                                    return (
+                                                        <select value={campusFilter} onChange={e => { setCampusFilter(e.target.value); setCurrentPage(1); }}
+                                                            style={{ fontSize: '0.8rem', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '5px 10px', color: '#334155', background: 'white', fontFamily: 'inherit', cursor: 'pointer' }}>
+                                                            <option value="ALL">All Campuses</option>
+                                                            {campuses.map(c => <option key={c} value={c}>{c}</option>)}
+                                                        </select>
+                                                    );
+                                                })()}
+                                                {adminRole === 'admin' && (
+                                                    <button onClick={() => doExportByFormType(activeFormType)} disabled={!!exportingFormType}
+                                                        style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '5px 12px', background: 'white', border: '1px solid #e2e8f0', borderRadius: '6px', cursor: exportingFormType ? 'not-allowed' : 'pointer', fontSize: '0.78rem', fontWeight: 600, color: '#334155', fontFamily: 'inherit' }}>
+                                                        <Download size={13} /> {exportingFormType === activeFormType ? 'Exporting...' : 'Export'}
+                                                    </button>
+                                                )}
+                                                <span style={{ fontSize: '0.8rem', color: '#94a3b8', fontWeight: 500 }}>{scoped.length} total</span>
+                                            </div>
+                                        </div>
+                                        {renderApplicationsTable(filteredApplications, { showFormType: false, emptyLabel: 'No applications in this queue' })}
+                                    </div>
                                 </>
                             );
-                        })()}
-                    </div>
-                    </div>
+                        })()
 
-                    {/* ACTIVITY SLIDE-IN PANEL */}
-                    {showActivityPanel && (
-                        <div style={{ position: 'fixed', inset: 0, zIndex: 9997, background: 'rgba(0,0,0,0.4)' }} onClick={() => setShowActivityPanel(false)}>
-                            <div style={{ position: 'absolute', top: 0, right: 0, width: '300px', height: '100%', background: 'white', boxShadow: '-4px 0 24px rgba(0,0,0,0.12)', display: 'flex', flexDirection: 'column' }}
-                                onClick={e => e.stopPropagation()}>
-                                <div style={{ padding: '16px 20px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexShrink: 0 }}>
-                                    <h3 style={{ margin: 0, fontSize: '0.9rem', fontWeight: 700, color: '#0f172a' }}>Recent Activity</h3>
-                                    <button onClick={() => setShowActivityPanel(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748b', fontSize: '1rem', padding: '2px 6px' }}>✕</button>
-                                </div>
-                                <div style={{ overflowY: 'auto', flex: 1, padding: '8px 0' }}>
-                                    {recentActivity.length === 0
-                                        ? <p style={{ color: '#94a3b8', fontSize: '0.8rem', padding: '16px', margin: 0 }}>No activity yet</p>
-                                        : recentActivity.map(a => (
-                                            <div key={a.id} onClick={() => { fetchAppDetails(a.id); setShowActivityPanel(false); }}
-                                                style={{ padding: '10px 20px', cursor: 'pointer', borderBottom: '1px solid #f8fafc' }}
-                                                onMouseEnter={e => e.currentTarget.style.background = '#f8fafc'}
-                                                onMouseLeave={e => e.currentTarget.style.background = 'transparent'}>
-                                                <p style={{ margin: '0 0 2px', fontSize: '0.8rem', fontWeight: 600, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                                    {a.applicant_name || 'Unknown'}
-                                                </p>
-                                                <p style={{ margin: 0, fontSize: '0.73rem', color: '#64748b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                                    {getShortLabel(a.form_type)} · {getTimeAgo(a.created_at)}
-                                                </p>
-                                            </div>
-                                        ))
-                                    }
-                                </div>
+                    ) : (
+                        /* ── SERVICE DASHBOARD: ONE CARD PER FORM TYPE ──── */
+                        <>
+                            <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: '14px', gap: '12px', flexWrap: 'wrap' }}>
+                                <h2 style={{ fontSize: '1.05rem', fontWeight: 700, color: '#0F172A', margin: 0 }}>Services</h2>
+                                <p style={{ fontSize: '0.76rem', color: '#94a3b8', margin: 0 }}>Open a service to work its queue</p>
                             </div>
-                        </div>
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))', gap: '16px' }}>
+                                {sortedFormTypeCards.map(card => {
+                                    const cat = CATEGORY_COLORS[card.category];
+                                    const segments = [
+                                        { value: card.pending, color: '#f59e0b' },
+                                        { value: card.inProgress, color: '#4F46E5' },
+                                        { value: card.completed, color: '#10b981' },
+                                        { value: card.rejected, color: '#ef4444' },
+                                    ].filter(s => s.value > 0);
+                                    const segTotal = segments.reduce((s, x) => s + x.value, 0);
+                                    return (
+                                        <div key={card.formType} className="form-card"
+                                            onClick={() => { setActiveFormType(card.formType); setStatusFilter('ALL'); setCampusFilter('ALL'); setCurrentPage(1); }}
+                                            style={{
+                                                background: 'white', borderRadius: '14px', padding: '20px',
+                                                border: card.overdue > 0 ? '1px solid #fecaca' : '1px solid #e2e8f0',
+                                                boxShadow: '0 1px 3px rgba(0,0,0,0.05)', cursor: 'pointer',
+                                                display: 'flex', flexDirection: 'column', gap: '14px',
+                                                opacity: card.isActive ? 1 : 0.72,
+                                            }}>
+
+                                            {/* Header: icon + category + form on/off */}
+                                            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '10px' }}>
+                                                <div style={{ width: '42px', height: '42px', borderRadius: '11px', background: cat.bg, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                                                    <card.Icon size={20} color={cat.fg} />
+                                                </div>
+                                                {adminRole === 'admin' && (
+                                                    <button
+                                                        onClick={(e) => { e.stopPropagation(); toggleForm(card.settingsId, card.short); }}
+                                                        title={card.isActive ? 'Form is open to students — click to close' : 'Form is closed to students — click to open'}
+                                                        style={{
+                                                            display: 'flex', alignItems: 'center', gap: '5px', padding: '3px 9px', borderRadius: '999px',
+                                                            fontSize: '0.66rem', fontWeight: 700, letterSpacing: '0.03em', cursor: 'pointer', fontFamily: 'inherit',
+                                                            border: `1px solid ${card.isActive ? '#bbf7d0' : '#e2e8f0'}`,
+                                                            background: card.isActive ? '#f0fdf4' : '#f8fafc',
+                                                            color: card.isActive ? '#16a34a' : '#94a3b8',
+                                                        }}>
+                                                        <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: card.isActive ? '#22c55e' : '#cbd5e1' }} />
+                                                        {card.isActive ? 'OPEN' : 'CLOSED'}
+                                                    </button>
+                                                )}
+                                            </div>
+
+                                            {/* Title */}
+                                            <div>
+                                                <span style={{ fontSize: '0.62rem', fontWeight: 700, letterSpacing: '0.08em', color: cat.fg, textTransform: 'uppercase' }}>{card.category}</span>
+                                                <h3 style={{ fontSize: '1.02rem', fontWeight: 700, color: '#0F172A', margin: '5px 0 0', lineHeight: 1.3, letterSpacing: '-0.01em' }}>
+                                                    {card.short}
+                                                </h3>
+                                            </div>
+
+                                            {/* Counts */}
+                                            <div style={{ display: 'flex', gap: '18px' }}>
+                                                {[
+                                                    { label: 'New', value: card.pending, color: '#d97706' },
+                                                    { label: 'In progress', value: card.inProgress, color: '#4F46E5' },
+                                                    { label: 'Done', value: card.completed, color: '#059669' },
+                                                ].map(m => (
+                                                    <div key={m.label}>
+                                                        <p style={{ fontSize: '1.25rem', fontWeight: 800, color: m.value ? m.color : '#cbd5e1', margin: 0, lineHeight: 1.1 }}>{m.value}</p>
+                                                        <p style={{ fontSize: '0.68rem', color: '#94a3b8', margin: '2px 0 0', whiteSpace: 'nowrap' }}>{m.label}</p>
+                                                    </div>
+                                                ))}
+                                            </div>
+
+                                            {/* Status bar */}
+                                            <div style={{ display: 'flex', height: '5px', borderRadius: '999px', overflow: 'hidden', background: '#f1f5f9' }}>
+                                                {segTotal > 0 && segments.map((s, i) => (
+                                                    <div key={i} style={{ width: `${(s.value / segTotal) * 100}%`, background: s.color }} />
+                                                ))}
+                                            </div>
+
+                                            {/* Footer */}
+                                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', borderTop: '1px solid #f1f5f9', paddingTop: '12px', marginTop: 'auto' }}>
+                                                {card.overdue > 0 ? (
+                                                    <span style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.72rem', fontWeight: 700, color: '#dc2626' }}>
+                                                        <AlertTriangle size={12} /> {card.overdue} overdue
+                                                    </span>
+                                                ) : card.total === 0 ? (
+                                                    <span style={{ fontSize: '0.72rem', color: '#cbd5e1' }}>No applications yet</span>
+                                                ) : (
+                                                    <span style={{ fontSize: '0.72rem', color: '#94a3b8' }}>{card.total} total</span>
+                                                )}
+                                                <span className="form-card-cta" style={{ display: 'flex', alignItems: 'center', gap: '3px', fontSize: '0.76rem', fontWeight: 700, color: '#4F46E5' }}>
+                                                    Open queue <ChevronRight size={14} />
+                                                </span>
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                            {sortedFormTypeCards.length === 0 && (
+                                <p style={{ textAlign: 'center', padding: '48px', color: '#94a3b8', fontSize: '0.9rem' }}>No services assigned to your account.</p>
+                            )}
+                        </>
                     )}
+
+                    </div>
 
                     {/* ASIDE — Quick Actions only (admin only) */}
                     <aside style={{ width: adminRole === 'admin' ? '260px' : '0', flexShrink: 0, display: adminRole === 'admin' ? 'flex' : 'none', flexDirection: 'column', gap: '16px' }}>
@@ -3412,7 +3920,40 @@ export default function AdminPortal() {
                             </button>
                         </div>}
                     </aside>
-                </div>
+                    </div>
+                        </>
+                        )}
+
+                    {/* ACTIVITY SLIDE-IN PANEL */}
+                    {showActivityPanel && (
+                        <div style={{ position: 'fixed', inset: 0, zIndex: 9997, background: 'rgba(0,0,0,0.4)' }} onClick={() => setShowActivityPanel(false)}>
+                            <div style={{ position: 'absolute', top: 0, right: 0, width: '300px', height: '100%', background: 'white', boxShadow: '-4px 0 24px rgba(0,0,0,0.12)', display: 'flex', flexDirection: 'column' }}
+                                onClick={e => e.stopPropagation()}>
+                                <div style={{ padding: '16px 20px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexShrink: 0 }}>
+                                    <h3 style={{ margin: 0, fontSize: '0.9rem', fontWeight: 700, color: '#0f172a' }}>Recent Activity</h3>
+                                    <button onClick={() => setShowActivityPanel(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748b', fontSize: '1rem', padding: '2px 6px' }}>✕</button>
+                                </div>
+                                <div style={{ overflowY: 'auto', flex: 1, padding: '8px 0' }}>
+                                    {recentActivity.length === 0
+                                        ? <p style={{ color: '#94a3b8', fontSize: '0.8rem', padding: '16px', margin: 0 }}>No activity yet</p>
+                                        : recentActivity.map(a => (
+                                            <div key={a.id} onClick={() => { fetchAppDetails(a.id); setShowActivityPanel(false); }}
+                                                style={{ padding: '10px 20px', cursor: 'pointer', borderBottom: '1px solid #f8fafc' }}
+                                                onMouseEnter={e => e.currentTarget.style.background = '#f8fafc'}
+                                                onMouseLeave={e => e.currentTarget.style.background = 'transparent'}>
+                                                <p style={{ margin: '0 0 2px', fontSize: '0.8rem', fontWeight: 600, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                                    {a.applicant_name || 'Unknown'}
+                                                </p>
+                                                <p style={{ margin: 0, fontSize: '0.73rem', color: '#64748b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                                    {getShortLabel(a.form_type)} · {getTimeAgo(a.created_at)}
+                                                </p>
+                                            </div>
+                                        ))
+                                    }
+                                </div>
+                            </div>
+                        </div>
+                    )}
 
                     </div>
                 )}
