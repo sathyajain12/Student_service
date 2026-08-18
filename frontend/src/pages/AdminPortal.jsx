@@ -278,11 +278,16 @@ const STATUS_FLOW = [
     { value: 'COMPLETED',            label: 'Completed',            color: '#10b981' },
 ];
 
-// DIRECTOR_APPROVED is folded into the Approved tab, matching the stats endpoint.
-const matchesStatusFilter = (filter, status) =>
-    filter === 'ALL' || status === filter || (filter === 'APPROVED' && status === 'DIRECTOR_APPROVED');
-
+// Everything that has started moving but isn't finished or rejected.
 const IN_PROGRESS_STATUSES = ['AWAITING_CAMPUS_EXAM', 'AWAITING_DIRECTOR', 'DIRECTOR_COMMENTED', 'APPROVED', 'DIRECTOR_APPROVED', 'DISPATCHED'];
+
+// IN_PROGRESS is a grouped filter spanning several stages; DIRECTOR_APPROVED is
+// folded into the Approved tab, matching the stats endpoint.
+const matchesStatusFilter = (filter, status) =>
+    filter === 'ALL'
+    || (filter === 'IN_PROGRESS' && IN_PROGRESS_STATUSES.includes(status))
+    || status === filter
+    || (filter === 'APPROVED' && status === 'DIRECTOR_APPROVED');
 
 // Timestamps come back from D1 without a zone; they are UTC.
 const parseTs = (ts) => (ts ? new Date(ts.endsWith('Z') ? ts : ts + 'Z') : null);
@@ -3004,7 +3009,7 @@ export default function AdminPortal() {
         {
             id: 'card',
             title: 'What each card tells you',
-            body: 'New counts applications nobody has touched. In progress covers everything moving through Campus Exam, the Director, approval and dispatch. Done is completed. The thin bar underneath shows the same split visually, and a red note appears when something has been waiting more than three days.',
+            body: 'Pending counts applications nobody has touched yet; Completed counts those finished. Click either number to open the queue already filtered to it. The thin bar underneath shows the full split including work in progress and rejections, and a red note appears when something has been waiting more than three days.',
             selector: '.form-card',
             placement: 'right',
         },
@@ -3298,6 +3303,8 @@ export default function AdminPortal() {
                 .form-card { transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease; }
                 .form-card:hover { transform: translateY(-2px); box-shadow: 0 8px 24px rgba(15,23,42,0.09) !important; border-color: #c7d2fe !important; }
                 .form-card:hover .form-card-cta { gap: 6px !important; }
+                .card-metric:not(:disabled):hover { background: #f1f5f9 !important; }
+                .card-metric { transition: background 0.15s ease; }
                 .form-card-cta { transition: gap 0.15s ease; }
                 .dash-row:hover td { background: #f8fafc !important; }
                 .dash-row td { transition: background 0.15s; }
@@ -4041,11 +4048,24 @@ export default function AdminPortal() {
                             const cat = CATEGORY_COLORS[meta?.category] || CATEGORY_COLORS.ACADEMIC;
                             const Icon = meta?.Icon || FileText;
                             // Only the stages this form actually reaches get a tab.
+                            const stageTabs = STATUS_FLOW
+                                .map(s => ({ ...s, count: scoped.filter(a => matchesStatusFilter(s.value, a.status)).length }))
+                                .filter(s => s.count > 0);
+                            const inProgressCount = scoped.filter(a => IN_PROGRESS_STATUSES.includes(a.status)).length;
+                            // "In Progress" sits right after "Application Received" so the tabs
+                            // read in the same order as the counts on the service card. It
+                            // deliberately overlaps the individual stage tabs that follow it.
                             const tabs = [
                                 { value: 'ALL', label: 'All', color: '#4F46E5', count: scoped.length },
-                                ...STATUS_FLOW
-                                    .map(s => ({ ...s, count: scoped.filter(a => matchesStatusFilter(s.value, a.status)).length }))
-                                    .filter(s => s.count > 0),
+                                ...stageTabs.filter(s => s.value === 'PENDING'),
+                                ...(inProgressCount > 0 ? [{
+                                    value: 'IN_PROGRESS',
+                                    label: 'In Progress',
+                                    color: '#4F46E5',
+                                    count: inProgressCount,
+                                    hint: 'Everything between submission and completion — awaiting Campus Exam, awaiting Director, Director comments, approved, or dispatched. Overlaps the individual stage tabs that follow.',
+                                }] : []),
+                                ...stageTabs.filter(s => s.value !== 'PENDING'),
                             ];
                             return (
                                 <>
@@ -4072,6 +4092,7 @@ export default function AdminPortal() {
                                     <div data-tour="tabs" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '18px' }}>
                                         {tabs.map(tab => (
                                             <button key={tab.value} onClick={() => { setStatusFilter(tab.value); setCurrentPage(1); }}
+                                                title={tab.hint}
                                                 style={{
                                                     padding: '6px 14px', borderRadius: '999px', fontSize: '0.8rem', fontWeight: 600,
                                                     border: statusFilter === tab.value ? `1.5px solid ${tab.color}` : '1.5px solid #e2e8f0',
@@ -4176,17 +4197,27 @@ export default function AdminPortal() {
                                                 </h3>
                                             </div>
 
-                                            {/* Counts */}
+                                            {/* Counts — each opens the queue already filtered to itself */}
                                             <div style={{ display: 'flex', gap: '18px' }}>
                                                 {[
-                                                    { label: 'New', value: card.pending, color: '#d97706' },
-                                                    { label: 'In progress', value: card.inProgress, color: '#4F46E5' },
-                                                    { label: 'Done', value: card.completed, color: '#059669' },
+                                                    { label: 'Pending', value: card.pending, color: '#d97706', filter: 'PENDING' },
+                                                    { label: 'Completed', value: card.completed, color: '#059669', filter: 'COMPLETED' },
                                                 ].map(m => (
-                                                    <div key={m.label}>
+                                                    <button key={m.label} className="card-metric"
+                                                        disabled={!m.value}
+                                                        title={m.value ? `Open ${card.short} filtered to ${m.label}` : undefined}
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            if (!m.value) return;
+                                                            setActiveFormType(card.formType);
+                                                            setStatusFilter(m.filter);
+                                                            setCampusFilter('ALL');
+                                                            setCurrentPage(1);
+                                                        }}
+                                                        style={{ background: 'none', border: 'none', padding: '2px 4px', margin: '-2px -4px', borderRadius: '7px', textAlign: 'left', fontFamily: 'inherit', cursor: m.value ? 'pointer' : 'default' }}>
                                                         <p style={{ fontSize: '1.25rem', fontWeight: 800, color: m.value ? m.color : '#cbd5e1', margin: 0, lineHeight: 1.1 }}>{m.value}</p>
                                                         <p style={{ fontSize: '0.68rem', color: '#94a3b8', margin: '2px 0 0', whiteSpace: 'nowrap' }}>{m.label}</p>
-                                                    </div>
+                                                    </button>
                                                 ))}
                                             </div>
 
