@@ -2408,6 +2408,230 @@ export default function AdminPortal() {
         );
     };
 
+    // ── Guided tour ──────────────────────────────────────────────────────────
+    // Each step names the element it points at and, where needed, a `before`
+    // that puts the portal into the state the step is describing. Steps marked
+    // optional are skipped when their target isn't on screen (e.g. the Quick
+    // Actions panel, which only admins see).
+    // Pick the busiest service to demonstrate the workspace steps on. Computed
+    // straight from applications so the tour hooks can live above the login
+    // early return — every hook must run on every render.
+    const tourDemoFormType = FORM_META
+        .map(m => ({ formType: m.formType, n: applications.filter(a => a.form_type === m.formType).length }))
+        .sort((a, b) => b.n - a.n)[0]?.formType || null;
+
+    const tourSteps = [
+        {
+            id: 'welcome',
+            title: 'The admin portal has been redesigned',
+            body: 'Applications used to arrive in one long table with every form type mixed together. Now each service has its own queue, so you work one type of application at a time. This walkthrough takes about a minute — you can leave at any point and reopen it from the ? button in the top bar.',
+            selector: null,
+            before: () => { setAdminView('queues'); setActiveFormType(null); setSearchQuery(''); setStatusFilter('ALL'); setCampusFilter('ALL'); },
+        },
+        {
+            id: 'switch',
+            title: 'Two views: Queues and Analytics',
+            body: 'Queues is where you process applications. Analytics reports on how the office is performing — turnaround times, volumes and where work is piling up. Everything you did before lives under Queues.',
+            selector: '[data-tour="viewswitch"]',
+            placement: 'below',
+        },
+        {
+            id: 'stats',
+            title: 'The totals still sit at the top',
+            body: 'Unchanged from before: overall totals, pending count, and the campus split. These cover every service at once, so they stay visible while you work inside an individual queue.',
+            selector: '[data-tour="stats"]',
+            placement: 'below',
+            optional: true,
+        },
+        {
+            id: 'services',
+            title: 'One card per service',
+            body: 'This replaces the old mixed table. Each card is one application type, and the grid is ordered by what needs you most — services with overdue applications come first, then the busiest queues.',
+            selector: '[data-tour="services"]',
+            placement: 'below',
+            before: () => { setAdminView('queues'); setActiveFormType(null); setSearchQuery(''); },
+        },
+        {
+            id: 'card',
+            title: 'What each card tells you',
+            body: 'Pending counts applications nobody has touched yet; Completed counts those finished. Click either number to open the queue already filtered to it. The thin bar underneath shows the full split including work in progress and rejections, and a red note appears when something has been waiting more than three days.',
+            selector: '.form-card',
+            placement: 'right',
+        },
+        {
+            id: 'cardtoggle',
+            title: 'Open or close a form to students',
+            body: 'This badge controls whether students can submit that form. Click it to close a service — the card dims and the form greys out in the student portal. It is the same setting as the Forms drawer, now available directly on the card. Clicking the badge does not open the queue.',
+            selector: '[data-tour="cardtoggle"]',
+            placement: 'left',
+            optional: true,
+        },
+        {
+            id: 'tabs',
+            title: 'Inside a queue: only the stages that apply',
+            body: 'Opening a card shows just that service\'s applications. The stage tabs are built from what this form actually does — a service that never goes to the Campus Exam Section will not show that tab at all, so you no longer scan past empty stages that do not apply.',
+            selector: '[data-tour="tabs"]',
+            placement: 'below',
+            before: () => { if (tourDemoFormType) { setActiveFormType(tourDemoFormType); setStatusFilter('ALL'); setCampusFilter('ALL'); setSearchQuery(''); setCurrentPage(1); } },
+            optional: true,
+        },
+        {
+            id: 'table',
+            title: 'The list, scoped to this service',
+            body: 'Since every row here is the same form, the Form Type column has been replaced with Registered Number. The campus dropdown only lists campuses that actually appear in this queue, and Export downloads this service alone. View opens the full application exactly as before.',
+            selector: '[data-tour="table"]',
+            placement: 'above',
+            optional: true,
+        },
+        {
+            id: 'back',
+            title: 'Getting back',
+            body: 'All Services returns you to the card grid. Your place in a queue is not sticky — reopening a card always starts you on All.',
+            selector: '[data-tour="back"]',
+            placement: 'below',
+            optional: true,
+        },
+        {
+            id: 'search',
+            title: 'Search still spans everything',
+            body: 'Searching looks across every service at once, by name, application ID, registered number, email or status — so you never have to guess which queue a student is in. A search deliberately ignores the stage and campus filters you have set, so a match is never hidden from you. Clear it to return to where you were.',
+            selector: '[data-tour="search"]',
+            placement: 'below',
+        },
+        {
+            id: 'analytics',
+            title: 'Analytics: how the office is doing',
+            body: 'Average turnaround is measured from a student submitting to the application being completed or dispatched. Alongside it: how many are closed, how many are still open, and how many have crossed three days.',
+            selector: '[data-tour="analytics-kpi"]',
+            placement: 'below',
+            before: () => { setAdminView('analytics'); setActiveFormType(null); setSearchQuery(''); },
+        },
+        {
+            id: 'waiting',
+            title: 'Where work is waiting',
+            body: 'This is the one to check when things feel slow. It shows how many applications sit at each stage and how old they are on average — which tells you whether a backlog is yours to clear or is waiting on a Director or Campus Exam Section.',
+            selector: '[data-tour="analytics-waiting"]',
+            placement: 'above',
+            optional: true,
+        },
+        {
+            id: 'quickactions',
+            title: 'Your existing tools are unchanged',
+            body: 'Export, Student Lookup, the Audit Log, Archived Applications and the email tests all work exactly as they did. Nothing in how you approve, reject, dispatch or complete an application has changed — only how you find your way to it.',
+            selector: '[data-tour="quickactions"]',
+            placement: 'left',
+            before: () => { setAdminView('queues'); setActiveFormType(null); },
+            optional: true,
+        },
+        {
+            id: 'done',
+            title: 'That\'s everything',
+            body: 'Reopen this walkthrough any time from the ? button in the top bar. If something looks wrong or a count seems off, use Refresh first — the portal reloads data every 30 seconds on its own.',
+            selector: null,
+            before: () => { setAdminView('queues'); setActiveFormType(null); setSearchQuery(''); },
+        },
+    ];
+
+    const startTour = () => {
+        tourRestoreRef.current = { adminView, activeFormType, statusFilter, campusFilter, searchQuery };
+        setTourStep(0);
+        setTourOpen(true);
+    };
+
+    const endTour = () => {
+        setTourOpen(false);
+        setTourRect(null);
+        try { localStorage.setItem(TOUR_SEEN_KEY, '1'); } catch { /* private mode */ }
+        const restore = tourRestoreRef.current;
+        if (restore) {
+            setAdminView(restore.adminView);
+            setActiveFormType(restore.activeFormType);
+            setStatusFilter(restore.statusFilter);
+            setCampusFilter(restore.campusFilter);
+            setSearchQuery(restore.searchQuery);
+            setCurrentPage(1);
+            tourRestoreRef.current = null;
+        }
+    };
+
+    const tourNext = () => { if (tourStep >= tourSteps.length - 1) endTour(); else setTourStep(s => s + 1); };
+    const tourBack = () => setTourStep(s => Math.max(0, s - 1));
+
+    // Show once per admin, after the first data load so the tour has real
+    // numbers to point at rather than empty cards.
+    useEffect(() => {
+        if (!isLoggedIn || tourAutoStartedRef.current) return;
+        if (applications.length === 0) return;
+        let seen = false;
+        try { seen = !!localStorage.getItem(TOUR_SEEN_KEY); } catch { seen = true; }
+        if (seen) { tourAutoStartedRef.current = true; return; }
+        tourAutoStartedRef.current = true;
+        const t = setTimeout(() => startTour(), 900);
+        return () => clearTimeout(t);
+    }, [isLoggedIn, applications.length]);
+
+    // Put the portal into the state this step describes.
+    useEffect(() => {
+        if (!tourOpen) return;
+        tourSteps[tourStep]?.before?.();
+    }, [tourOpen, tourStep]);
+
+    // Measure the highlighted element once the state change above has painted.
+    useEffect(() => {
+        if (!tourOpen) { setTourRect(null); return; }
+        const step = tourSteps[tourStep];
+        if (!step) return;
+        if (!step.selector) { setTourRect(null); return; }
+
+        // Timers rather than requestAnimationFrame: rAF is starved whenever the
+        // page isn't compositing (background tab, minimised window), which would
+        // silently leave the spotlight unplaced and skip logic unrun.
+        let attempts = 0, pollTimer, settleTimer;
+        const measure = () => {
+            const el = document.querySelector(step.selector);
+            if (!el) {
+                // The `before` above may still be painting — retry briefly
+                // before concluding the target genuinely isn't there.
+                if (attempts++ < 8) { pollTimer = setTimeout(measure, 60); return; }
+                // Not on screen for this role or state: skip rather than
+                // stranding the user on an empty spotlight.
+                if (step.optional) {
+                    if (tourStep >= tourSteps.length - 1) endTour(); else setTourStep(s => s + 1);
+                } else {
+                    setTourRect(null);
+                }
+                return;
+            }
+            // 'auto' keeps the element's position deterministic — a smooth
+            // scroll would still be animating when we measure.
+            el.scrollIntoView({ block: 'center', behavior: 'auto' });
+            settleTimer = setTimeout(() => {
+                const r = el.getBoundingClientRect();
+                setTourRect({ top: r.top, left: r.left, width: r.width, height: r.height });
+            }, 60);
+        };
+
+        pollTimer = setTimeout(measure, 0);
+        const remeasure = () => { attempts = 0; measure(); };
+        window.addEventListener('resize', remeasure);
+        return () => {
+            clearTimeout(pollTimer);
+            clearTimeout(settleTimer);
+            window.removeEventListener('resize', remeasure);
+        };
+    }, [tourOpen, tourStep]);
+
+    useEffect(() => {
+        if (!tourOpen) return;
+        const onKey = (e) => {
+            if (e.key === 'Escape') endTour();
+            else if (e.key === 'ArrowRight' || e.key === 'Enter') tourNext();
+            else if (e.key === 'ArrowLeft') tourBack();
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [tourOpen, tourStep]);
+
     // Login Screen
     if (!isLoggedIn) {
         const inputStyle = {
@@ -2965,227 +3189,6 @@ export default function AdminPortal() {
             <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#0f172a', textAlign: 'right' }}>{display}</span>
         </div>
     );
-
-    // ── Guided tour ──────────────────────────────────────────────────────────
-    // Each step names the element it points at and, where needed, a `before`
-    // that puts the portal into the state the step is describing. Steps marked
-    // optional are skipped when their target isn't on screen (e.g. the Quick
-    // Actions panel, which only admins see).
-    const tourDemoFormType = sortedFormTypeCards.find(c => c.total > 0)?.formType
-        || sortedFormTypeCards[0]?.formType
-        || null;
-
-    const tourSteps = [
-        {
-            id: 'welcome',
-            title: 'The admin portal has been redesigned',
-            body: 'Applications used to arrive in one long table with every form type mixed together. Now each service has its own queue, so you work one type of application at a time. This walkthrough takes about a minute — you can leave at any point and reopen it from the ? button in the top bar.',
-            selector: null,
-            before: () => { setAdminView('queues'); setActiveFormType(null); setSearchQuery(''); setStatusFilter('ALL'); setCampusFilter('ALL'); },
-        },
-        {
-            id: 'switch',
-            title: 'Two views: Queues and Analytics',
-            body: 'Queues is where you process applications. Analytics reports on how the office is performing — turnaround times, volumes and where work is piling up. Everything you did before lives under Queues.',
-            selector: '[data-tour="viewswitch"]',
-            placement: 'below',
-        },
-        {
-            id: 'stats',
-            title: 'The totals still sit at the top',
-            body: 'Unchanged from before: overall totals, pending count, and the campus split. These cover every service at once, so they stay visible while you work inside an individual queue.',
-            selector: '[data-tour="stats"]',
-            placement: 'below',
-            optional: true,
-        },
-        {
-            id: 'services',
-            title: 'One card per service',
-            body: 'This replaces the old mixed table. Each card is one application type, and the grid is ordered by what needs you most — services with overdue applications come first, then the busiest queues.',
-            selector: '[data-tour="services"]',
-            placement: 'below',
-            before: () => { setAdminView('queues'); setActiveFormType(null); setSearchQuery(''); },
-        },
-        {
-            id: 'card',
-            title: 'What each card tells you',
-            body: 'Pending counts applications nobody has touched yet; Completed counts those finished. Click either number to open the queue already filtered to it. The thin bar underneath shows the full split including work in progress and rejections, and a red note appears when something has been waiting more than three days.',
-            selector: '.form-card',
-            placement: 'right',
-        },
-        {
-            id: 'cardtoggle',
-            title: 'Open or close a form to students',
-            body: 'This badge controls whether students can submit that form. Click it to close a service — the card dims and the form greys out in the student portal. It is the same setting as the Forms drawer, now available directly on the card. Clicking the badge does not open the queue.',
-            selector: '[data-tour="cardtoggle"]',
-            placement: 'left',
-            optional: true,
-        },
-        {
-            id: 'tabs',
-            title: 'Inside a queue: only the stages that apply',
-            body: 'Opening a card shows just that service\'s applications. The stage tabs are built from what this form actually does — a service that never goes to the Campus Exam Section will not show that tab at all, so you no longer scan past empty stages that do not apply.',
-            selector: '[data-tour="tabs"]',
-            placement: 'below',
-            before: () => { if (tourDemoFormType) { setActiveFormType(tourDemoFormType); setStatusFilter('ALL'); setCampusFilter('ALL'); setSearchQuery(''); setCurrentPage(1); } },
-            optional: true,
-        },
-        {
-            id: 'table',
-            title: 'The list, scoped to this service',
-            body: 'Since every row here is the same form, the Form Type column has been replaced with Registered Number. The campus dropdown only lists campuses that actually appear in this queue, and Export downloads this service alone. View opens the full application exactly as before.',
-            selector: '[data-tour="table"]',
-            placement: 'above',
-            optional: true,
-        },
-        {
-            id: 'back',
-            title: 'Getting back',
-            body: 'All Services returns you to the card grid. Your place in a queue is not sticky — reopening a card always starts you on All.',
-            selector: '[data-tour="back"]',
-            placement: 'below',
-            optional: true,
-        },
-        {
-            id: 'search',
-            title: 'Search still spans everything',
-            body: 'Searching looks across every service at once, by name, application ID, registered number, email or status — so you never have to guess which queue a student is in. A search deliberately ignores the stage and campus filters you have set, so a match is never hidden from you. Clear it to return to where you were.',
-            selector: '[data-tour="search"]',
-            placement: 'below',
-        },
-        {
-            id: 'analytics',
-            title: 'Analytics: how the office is doing',
-            body: 'Average turnaround is measured from a student submitting to the application being completed or dispatched. Alongside it: how many are closed, how many are still open, and how many have crossed three days.',
-            selector: '[data-tour="analytics-kpi"]',
-            placement: 'below',
-            before: () => { setAdminView('analytics'); setActiveFormType(null); setSearchQuery(''); },
-        },
-        {
-            id: 'waiting',
-            title: 'Where work is waiting',
-            body: 'This is the one to check when things feel slow. It shows how many applications sit at each stage and how old they are on average — which tells you whether a backlog is yours to clear or is waiting on a Director or Campus Exam Section.',
-            selector: '[data-tour="analytics-waiting"]',
-            placement: 'above',
-            optional: true,
-        },
-        {
-            id: 'quickactions',
-            title: 'Your existing tools are unchanged',
-            body: 'Export, Student Lookup, the Audit Log, Archived Applications and the email tests all work exactly as they did. Nothing in how you approve, reject, dispatch or complete an application has changed — only how you find your way to it.',
-            selector: '[data-tour="quickactions"]',
-            placement: 'left',
-            before: () => { setAdminView('queues'); setActiveFormType(null); },
-            optional: true,
-        },
-        {
-            id: 'done',
-            title: 'That\'s everything',
-            body: 'Reopen this walkthrough any time from the ? button in the top bar. If something looks wrong or a count seems off, use Refresh first — the portal reloads data every 30 seconds on its own.',
-            selector: null,
-            before: () => { setAdminView('queues'); setActiveFormType(null); setSearchQuery(''); },
-        },
-    ];
-
-    const startTour = () => {
-        tourRestoreRef.current = { adminView, activeFormType, statusFilter, campusFilter, searchQuery };
-        setTourStep(0);
-        setTourOpen(true);
-    };
-
-    const endTour = () => {
-        setTourOpen(false);
-        setTourRect(null);
-        try { localStorage.setItem(TOUR_SEEN_KEY, '1'); } catch { /* private mode */ }
-        const restore = tourRestoreRef.current;
-        if (restore) {
-            setAdminView(restore.adminView);
-            setActiveFormType(restore.activeFormType);
-            setStatusFilter(restore.statusFilter);
-            setCampusFilter(restore.campusFilter);
-            setSearchQuery(restore.searchQuery);
-            setCurrentPage(1);
-            tourRestoreRef.current = null;
-        }
-    };
-
-    const tourNext = () => { if (tourStep >= tourSteps.length - 1) endTour(); else setTourStep(s => s + 1); };
-    const tourBack = () => setTourStep(s => Math.max(0, s - 1));
-
-    // Show once per admin, after the first data load so the tour has real
-    // numbers to point at rather than empty cards.
-    useEffect(() => {
-        if (!isLoggedIn || tourAutoStartedRef.current) return;
-        if (applications.length === 0) return;
-        let seen = false;
-        try { seen = !!localStorage.getItem(TOUR_SEEN_KEY); } catch { seen = true; }
-        if (seen) { tourAutoStartedRef.current = true; return; }
-        tourAutoStartedRef.current = true;
-        const t = setTimeout(() => startTour(), 900);
-        return () => clearTimeout(t);
-    }, [isLoggedIn, applications.length]);
-
-    // Put the portal into the state this step describes.
-    useEffect(() => {
-        if (!tourOpen) return;
-        tourSteps[tourStep]?.before?.();
-    }, [tourOpen, tourStep]);
-
-    // Measure the highlighted element once the state change above has painted.
-    useEffect(() => {
-        if (!tourOpen) { setTourRect(null); return; }
-        const step = tourSteps[tourStep];
-        if (!step) return;
-        if (!step.selector) { setTourRect(null); return; }
-
-        // Timers rather than requestAnimationFrame: rAF is starved whenever the
-        // page isn't compositing (background tab, minimised window), which would
-        // silently leave the spotlight unplaced and skip logic unrun.
-        let attempts = 0, pollTimer, settleTimer;
-        const measure = () => {
-            const el = document.querySelector(step.selector);
-            if (!el) {
-                // The `before` above may still be painting — retry briefly
-                // before concluding the target genuinely isn't there.
-                if (attempts++ < 8) { pollTimer = setTimeout(measure, 60); return; }
-                // Not on screen for this role or state: skip rather than
-                // stranding the user on an empty spotlight.
-                if (step.optional) {
-                    if (tourStep >= tourSteps.length - 1) endTour(); else setTourStep(s => s + 1);
-                } else {
-                    setTourRect(null);
-                }
-                return;
-            }
-            // 'auto' keeps the element's position deterministic — a smooth
-            // scroll would still be animating when we measure.
-            el.scrollIntoView({ block: 'center', behavior: 'auto' });
-            settleTimer = setTimeout(() => {
-                const r = el.getBoundingClientRect();
-                setTourRect({ top: r.top, left: r.left, width: r.width, height: r.height });
-            }, 60);
-        };
-
-        pollTimer = setTimeout(measure, 0);
-        const remeasure = () => { attempts = 0; measure(); };
-        window.addEventListener('resize', remeasure);
-        return () => {
-            clearTimeout(pollTimer);
-            clearTimeout(settleTimer);
-            window.removeEventListener('resize', remeasure);
-        };
-    }, [tourOpen, tourStep]);
-
-    useEffect(() => {
-        if (!tourOpen) return;
-        const onKey = (e) => {
-            if (e.key === 'Escape') endTour();
-            else if (e.key === 'ArrowRight' || e.key === 'Enter') tourNext();
-            else if (e.key === 'ArrowLeft') tourBack();
-        };
-        window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
-    }, [tourOpen, tourStep]);
 
     const renderTour = () => {
         if (!tourOpen) return null;
