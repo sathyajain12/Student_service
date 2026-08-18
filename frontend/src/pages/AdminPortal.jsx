@@ -274,19 +274,22 @@ const STATUS_FLOW = [
     { value: 'DIRECTOR_COMMENTED',   label: 'Dir. Comments',        color: '#7c3aed' },
     { value: 'APPROVED',             label: 'Approved',             color: '#10b981' },
     { value: 'REJECTED',             label: 'Rejected',             color: '#ef4444' },
-    { value: 'DISPATCHED',           label: 'Dispatched',           color: '#0ea5e9' },
     { value: 'COMPLETED',            label: 'Completed',            color: '#10b981' },
 ];
 
-// Everything that has started moving but isn't finished or rejected.
-const IN_PROGRESS_STATUSES = ['AWAITING_CAMPUS_EXAM', 'AWAITING_DIRECTOR', 'DIRECTOR_COMMENTED', 'APPROVED', 'DIRECTOR_APPROVED', 'DISPATCHED'];
+// Once a document is dispatched the office considers the application finished,
+// so DISPATCHED is treated as COMPLETED everywhere in this UI. The underlying
+// status is untouched — the detail view still offers "Mark as Completed".
+const COMPLETED_STATUSES = ['COMPLETED', 'DISPATCHED'];
 
-// IN_PROGRESS is a grouped filter spanning several stages; DIRECTOR_APPROVED is
-// folded into the Approved tab, matching the stats endpoint.
+// Everything that has started moving but isn't finished or rejected.
+const IN_PROGRESS_STATUSES = ['AWAITING_CAMPUS_EXAM', 'AWAITING_DIRECTOR', 'DIRECTOR_COMMENTED', 'APPROVED', 'DIRECTOR_APPROVED'];
+
+// DIRECTOR_APPROVED is folded into the Approved tab, matching the stats endpoint.
 const matchesStatusFilter = (filter, status) =>
     filter === 'ALL'
-    || (filter === 'IN_PROGRESS' && IN_PROGRESS_STATUSES.includes(status))
     || status === filter
+    || (filter === 'COMPLETED' && COMPLETED_STATUSES.includes(status))
     || (filter === 'APPROVED' && status === 'DIRECTOR_APPROVED');
 
 // Timestamps come back from D1 without a zone; they are UTC.
@@ -2454,7 +2457,7 @@ export default function AdminPortal() {
         {
             id: 'card',
             title: 'What each card tells you',
-            body: 'Pending counts applications nobody has touched yet; Completed counts those finished. Click either number to open the queue already filtered to it. The thin bar underneath shows the full split including work in progress and rejections, and a red note appears when something has been waiting more than three days.',
+            body: 'Pending counts applications nobody has touched yet; Completed counts those finished, including anything already dispatched. Click either number to open the queue already filtered to it. The thin bar underneath shows the full split including work in progress and rejections, and a red note appears when something has been waiting more than three days.',
             selector: '.form-card',
             placement: 'right',
         },
@@ -2873,7 +2876,7 @@ export default function AdminPortal() {
                 total: apps.length,
                 pending: apps.filter(a => a.status === 'PENDING').length,
                 inProgress: apps.filter(a => IN_PROGRESS_STATUSES.includes(a.status)).length,
-                completed: apps.filter(a => a.status === 'COMPLETED').length,
+                completed: apps.filter(a => COMPLETED_STATUSES.includes(a.status)).length,
                 rejected: apps.filter(a => a.status === 'REJECTED').length,
                 overdue: apps.filter(isOverdue).length,
                 oldestPending,
@@ -3848,7 +3851,7 @@ export default function AdminPortal() {
                                 {[
                                     { label: 'Avg Turnaround', value: fmtDays(overallTurnaround), hint: 'submission → completion', Icon: Timer, color: '#4F46E5' },
                                     { label: 'Closed', value: settledApps.length, hint: 'completed or dispatched', Icon: CheckCircle, color: '#10b981' },
-                                    { label: 'Open Now', value: applications.filter(a => !['COMPLETED', 'REJECTED'].includes(a.status)).length, hint: 'still in the pipeline', Icon: Inbox, color: '#f59e0b' },
+                                    { label: 'Open Now', value: applications.filter(a => !COMPLETED_STATUSES.includes(a.status) && a.status !== 'REJECTED').length, hint: 'still in the pipeline', Icon: Inbox, color: '#f59e0b' },
                                     { label: 'Overdue', value: attentionTotal, hint: 'open beyond 3 days', Icon: AlertTriangle, color: '#ef4444' },
                                 ].map(kpi => (
                                     <div key={kpi.label} style={{ flex: '1 1 180px', background: 'white', borderRadius: '10px', border: '1px solid #e2e8f0', padding: '16px 18px', boxShadow: '0 1px 3px rgba(0,0,0,0.04)' }}>
@@ -4054,21 +4057,9 @@ export default function AdminPortal() {
                             const stageTabs = STATUS_FLOW
                                 .map(s => ({ ...s, count: scoped.filter(a => matchesStatusFilter(s.value, a.status)).length }))
                                 .filter(s => s.count > 0);
-                            const inProgressCount = scoped.filter(a => IN_PROGRESS_STATUSES.includes(a.status)).length;
-                            // "In Progress" sits right after "Application Received" so the tabs
-                            // read in the same order as the counts on the service card. It
-                            // deliberately overlaps the individual stage tabs that follow it.
                             const tabs = [
                                 { value: 'ALL', label: 'All', color: '#4F46E5', count: scoped.length },
-                                ...stageTabs.filter(s => s.value === 'PENDING'),
-                                ...(inProgressCount > 0 ? [{
-                                    value: 'IN_PROGRESS',
-                                    label: 'In Progress',
-                                    color: '#4F46E5',
-                                    count: inProgressCount,
-                                    hint: 'Everything between submission and completion — awaiting Campus Exam, awaiting Director, Director comments, approved, or dispatched. Overlaps the individual stage tabs that follow.',
-                                }] : []),
-                                ...stageTabs.filter(s => s.value !== 'PENDING'),
+                                ...stageTabs,
                             ];
                             return (
                                 <>
