@@ -92,14 +92,20 @@ export async function createMonthlyBackupSheet(env, data) {
   return spreadsheetId;
 }
 
-export async function uploadFileToDrive(env, { appId, fieldName, fileName, fileType, base64Data }) {
-  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.GOOGLE_REFRESH_TOKEN || !env.GOOGLE_DRIVE_DOCS_FOLDER_ID) {
+export async function uploadFileToDrive(env, { appId, fieldName, fileName, fileType, base64Data, folderId }) {
+  const targetFolderId = folderId || env.GOOGLE_DRIVE_DOCS_FOLDER_ID;
+  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.GOOGLE_REFRESH_TOKEN || !targetFolderId) {
     console.log('Drive upload skipped: missing credentials or docs folder ID');
     return;
   }
 
   const accessToken = await getGoogleAuth(env);
+  return uploadFileToDriveWithToken(accessToken, targetFolderId, { appId, fieldName, fileName, fileType, base64Data });
+}
 
+// Same upload, but reuses a caller-supplied access token instead of fetching a fresh one —
+// lets a batch job upload many files against a single OAuth subrequest instead of one per file.
+export async function uploadFileToDriveWithToken(accessToken, targetFolderId, { appId, fieldName, fileName, fileType, base64Data }) {
   // Decode base64 to binary bytes
   const binaryStr = atob(base64Data);
   const bytes = new Uint8Array(binaryStr.length);
@@ -110,7 +116,7 @@ export async function uploadFileToDrive(env, { appId, fieldName, fileName, fileT
   const boundary = '----DriveUpload' + Math.random().toString(36).substr(2, 8);
   const metadata = JSON.stringify({
     name: `${appId} — ${fieldName} — ${fileName}`,
-    parents: [env.GOOGLE_DRIVE_DOCS_FOLDER_ID]
+    parents: [targetFolderId]
   });
 
   const enc = new TextEncoder();
