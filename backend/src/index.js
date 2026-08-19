@@ -825,7 +825,7 @@ async function sendEnvelopePendingEmail(env, application, deliveryPreference = n
     const htmlBody = renderEmailTemplate({
         title: 'Envelope Not Yet Received',
         greeting: `Dear ${escapeHtml(application.applicant_name)},<br><br>Sairam!<br><br>Greetings from the Examinations Section, SSSIHL.`,
-        content: `Your <strong>${escapeHtml(application.form_type)}</strong> has been processed, but we have <strong>not yet received</strong> the self-addressed envelope required to dispatch the document to you by Speed Post.<br><br>
+        content: `We have <strong>not yet received</strong> the self-addressed envelope required to dispatch the document for your <strong>${escapeHtml(application.form_type)}</strong> to you by Speed Post.<br><br>
             As you opted for delivery by hard copy, kindly send ${specLine} to the address below at the earliest. Your document cannot be dispatched until this reaches us.<br><br>
             <div style="background:#f8fafc;border-left:3px solid #2563eb;padding:12px 16px;margin:4px 0;">
                 ${CONTROLLER_POSTAL_ADDRESS}
