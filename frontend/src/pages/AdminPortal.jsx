@@ -235,6 +235,7 @@ const getAuditActionStyle = (action) => {
         DELETED: { background: '#fef2f2', color: '#dc2626', border: '1px solid #fecaca' },
         DISPATCHED: { background: '#f0f9ff', color: '#0369a1', border: '1px solid #bae6fd' },
         HOLD_RESOLVED: { background: '#faf5ff', color: '#7c3aed', border: '1px solid #e9d5ff' },
+        ENVELOPE_REMINDER: { background: '#fffbeb', color: '#b45309', border: '1px solid #fde68a' },
         RESPONSE_UPLOADED: { background: '#eef2ff', color: '#4338ca', border: '1px solid #c7d2fe' },
         RESPONSE_DELETED: { background: '#fef2f2', color: '#dc2626', border: '1px solid #fecaca' },
         FORM_TOGGLED: { background: '#f8fafc', color: '#475569', border: '1px solid #e2e8f0' },
@@ -1668,6 +1669,39 @@ export default function AdminPortal() {
         }
     };
 
+    const notifyEnvelopePending = (applicationId, applicantName) => {
+        setConfirmModal({
+            title: 'Envelope Not Received',
+            message: `Email ${applicantName || 'the applicant'} to say the self-addressed envelope required for hard-copy dispatch has not reached the Examinations Section? The reminder quotes the envelope size, postage and posting address for this form. The application's status will not change.`,
+            confirmText: 'Send Reminder',
+            confirmColor: '#d97706',
+            confirmGradient: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)',
+            onConfirm: () => {
+                setConfirmModal(null);
+                doNotifyEnvelopePending(applicationId);
+            }
+        });
+    };
+
+    const doNotifyEnvelopePending = async (applicationId) => {
+        try {
+            const response = await fetch(`${API_URL}/admin/notify-envelope-pending`, {
+                method: 'POST',
+                headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ applicationId })
+            });
+            const data = await response.json();
+            if (response.ok) {
+                showToast('Student reminded — envelope not yet received.', 'success');
+            } else {
+                showToast('Error: ' + (data.error || 'Failed to send reminder'), 'error');
+            }
+        } catch (err) {
+            console.error('Failed to send envelope reminder:', err);
+            showToast('Failed to send reminder. Please try again.', 'error');
+        }
+    };
+
     const archiveApplication = (applicationId) => {
         setConfirmModal({
             title: 'Archive Application',
@@ -2345,7 +2379,7 @@ export default function AdminPortal() {
 
     const AuditLogPanel = () => {
         if (!showAuditLog) return null;
-        const ACTION_FILTERS = ['ALL', 'LOGIN', 'APPROVED', 'REJECTED', 'COMPLETED', 'DISPATCHED', 'HOLD_RESOLVED', 'RESPONSE_UPLOADED', 'RESPONSE_DELETED', 'DELETED', 'FORM_TOGGLED'];
+        const ACTION_FILTERS = ['ALL', 'LOGIN', 'APPROVED', 'REJECTED', 'COMPLETED', 'DISPATCHED', 'ENVELOPE_REMINDER', 'HOLD_RESOLVED', 'RESPONSE_UPLOADED', 'RESPONSE_DELETED', 'DELETED', 'FORM_TOGGLED'];
         return (
             <div style={{ position: 'fixed', inset: 0, zIndex: 9998, background: 'rgba(0,0,0,0.5)', display: 'flex', justifyContent: 'flex-end' }}>
                 <div style={{ width: 'min(800px, 95vw)', height: '100%', background: 'white', display: 'flex', flexDirection: 'column', boxShadow: '-4px 0 24px rgba(0,0,0,0.12)' }}>
@@ -3776,6 +3810,17 @@ export default function AdminPortal() {
                                                     &#9993; {['Application for Supplementary Examinations Registration', 'Application for Repeating Examinations Registration (CIE and ESE)', 'Application for Re-Totalling of Marks'].includes(app.form_type) ? 'Notify Student' : ['DISPATCHED', 'COMPLETED'].includes(app.status) ? 'Notify: Hard Copy Dispatched' : `Notify: Document ${app.form_type === 'Application for Migration Certificate' ? 'Uploaded' : 'Dispatched'}`}
                                                 </button>
                                             )
+                                        )}
+
+                                        {/* Envelope reminder — only where a hard copy has to be posted,
+                                            and only while the application is still awaiting dispatch. */}
+                                        {/hard copy/i.test(appDetails.formData?.delivery_preference || '')
+                                            && !['DISPATCHED', 'COMPLETED', 'REJECTED'].includes(app.status) && (
+                                            <button onClick={() => notifyEnvelopePending(app.id, app.applicant_name)}
+                                                title="Email the applicant that their self-addressed envelope has not reached the Examinations Section"
+                                                style={{ ...sidebarBtnBase, background: '#fffbeb', color: '#b45309', border: '1px solid #fcd34d' }}>
+                                                ✉ Notify: Envelope Not Received
+                                            </button>
                                         )}
 
                                         {/* Mark as Completed */}

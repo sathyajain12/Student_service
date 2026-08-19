@@ -128,7 +128,9 @@ async function performMonthlyBackup(env) {
     // Upload all stored documents to Google Drive as actual downloadable files
     try {
         const files = await env.DB.prepare(
-            'SELECT application_id, field_name, file_name, file_type, file_data FROM file_blobs WHERE file_data IS NOT NULL'
+            `SELECT fb.application_id, fb.field_name, fb.file_name, fb.file_type, fb.file_data, a.form_type
+             FROM file_blobs fb LEFT JOIN applications a ON a.id = fb.application_id
+             WHERE fb.file_data IS NOT NULL`
         ).all();
         const rows = files.results || [];
         console.log(`Backup: uploading ${rows.length} documents to Google Drive`);
@@ -139,7 +141,8 @@ async function performMonthlyBackup(env) {
                     fieldName: f.field_name,
                     fileName: f.file_name,
                     fileType: f.file_type,
-                    base64Data: f.file_data
+                    base64Data: f.file_data,
+                    folderId: f.form_type === CONV_FORM_TYPE ? env.GOOGLE_DRIVE_CONVOCATION_FOLDER_ID : undefined
                 });
             } catch (err) {
                 console.error(`Drive upload failed for ${f.file_name}: ${err.message}`);
@@ -283,6 +286,10 @@ export default {
 
                 if (url.pathname === '/admin/notify-dispatched' && request.method === 'POST') {
                     return await handleNotifyDispatched(request, env, corsHeaders);
+                }
+
+                if (url.pathname === '/admin/notify-envelope-pending' && request.method === 'POST') {
+                    return await handleNotifyEnvelopePending(request, env, corsHeaders);
                 }
 
                 if (url.pathname === '/admin/upload-response' && request.method === 'POST') {
@@ -775,6 +782,129 @@ async function handleResolveHold(request, env, corsHeaders) {
         });
     } catch (error) {
         console.error('Error resolving hold:', error);
+        return new Response(JSON.stringify({ error: error.message }), { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+    }
+}
+
+// Envelope specification per form type, mirroring the instructions students are
+// shown at application time (see frontend/src/formConfigs.js). Forms absent from
+// this map get the generic wording without a size or postage figure.
+const ENVELOPE_SPECS = {
+    'Application for Duplicate Grade Card':
+        { size: '16 × 12 inches', postage: '₹95', material: 'cloth-lined waterproof' },
+    'Application for CGPA to Percentage Conversion':
+        { size: '11 × 5 inches', postage: '₹65', material: 'waterproof' },
+    'Application for Duplicate Degree Certificate':
+        { size: '16 × 12 inches', postage: '₹95', material: 'cloth-lined waterproof' },
+    'Application for Registration of Student Name change in the Institute Records':
+        { size: '16 × 12 inches', postage: '₹95', material: 'cloth-lined waterproof' },
+    'Application for On-Request Degree Certificate':
+        { size: '16 × 12 inches', postage: '₹95', material: 'cloth-lined waterproof' },
+    'Application for Migration Certificate':
+        { size: '16 × 12 inches', postage: '₹100', material: 'waterproof' },
+};
+
+const CONTROLLER_POSTAL_ADDRESS = `The Controller of Examinations<br>
+Administrative Office<br>
+Sri Sathya Sai Institute of Higher Learning<br>
+Prasanthi Nilayam &ndash; 515134<br>
+Sri Sathya Sai District, Andhra Pradesh`;
+
+// Reminder that the self-addressed envelope required for Speed Post dispatch has
+// not reached the Examinations Section. Deliberately does not change the
+// application's status — it is a nudge, not a decision.
+async function sendEnvelopePendingEmail(env, application, deliveryPreference = null) {
+    const accessToken = await getGoogleAuth(env);
+    const spec = ENVELOPE_SPECS[application.form_type];
+    const sentOn = new Date().toLocaleString('en-IN', { dateStyle: 'long', timeStyle: 'short', timeZone: 'Asia/Kolkata' });
+
+    const specLine = spec
+        ? `a self-addressed, ${spec.material} envelope (<strong>${spec.size}</strong>) affixed with stamps totalling <strong>${spec.postage}</strong>`
+        : `the required self-addressed, stamped, waterproof envelope`;
+
+    const htmlBody = renderEmailTemplate({
+        title: 'Envelope Not Yet Received',
+        greeting: `Dear ${escapeHtml(application.applicant_name)},<br><br>Sairam!<br><br>Greetings from the Examinations Section, SSSIHL.`,
+        content: `Your <strong>${escapeHtml(application.form_type)}</strong> has been processed, but we have <strong>not yet received</strong> the self-addressed envelope required to dispatch the document to you by Speed Post.<br><br>
+            As you opted for delivery by hard copy, kindly send ${specLine} to the address below at the earliest. Your document cannot be dispatched until this reaches us.<br><br>
+            <div style="background:#f8fafc;border-left:3px solid #2563eb;padding:12px 16px;margin:4px 0;">
+                ${CONTROLLER_POSTAL_ADDRESS}
+            </div><br>
+            Please write your full name and complete postal address &mdash; including town / city, PIN code, district and state &mdash; clearly on the envelope. Applicants of foreign nationality may affix appropriate postage for an envelope weighing 100&ndash;120 g.<br><br>
+            If you have already posted the envelope, kindly ignore this message; postal delivery may take a few days.`,
+        details: [
+            { label: 'Application ID', value: escapeHtml(application.id) },
+            { label: 'Form Type', value: escapeHtml(application.form_type) },
+            { label: 'Applicant Name', value: escapeHtml(application.applicant_name) },
+            { label: 'Campus', value: escapeHtml(application.campus || '—') },
+            ...(deliveryPreference ? [{ label: 'Delivery Preference', value: escapeHtml(deliveryPreference) }] : []),
+            { label: 'Status', value: '<span style="color:#d97706;font-weight:700;">AWAITING ENVELOPE</span>' },
+            { label: 'Notified On', value: sentOn },
+        ],
+        importantNote: `<p style="margin:0;">For queries or clarifications, please contact: <a href="mailto:coeoffice@sssihl.edu.in" style="color:#2563eb;text-decoration:none;">coeoffice@sssihl.edu.in</a></p>`,
+        actionButtons: [
+            { label: 'Track Application Status', link: `https://sssihl-student-service.pages.dev/#track=${escapeHtml(application.id)}` }
+        ]
+    });
+
+    await sendEmail(accessToken, {
+        to: application.student_email,
+        subject: `Action Required: Envelope Not Received - ${application.form_type} - ${application.id}`,
+        htmlBody
+    });
+    console.log(`Envelope-pending reminder sent for app ${application.id}`);
+}
+
+async function handleNotifyEnvelopePending(request, env, corsHeaders) {
+    const admin = await verifyAdminToken(request, env);
+    if (!admin) return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+
+    try {
+        const { applicationId } = await request.json();
+        if (!applicationId) return new Response(JSON.stringify({ error: 'Application ID is required' }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+
+        const application = await env.DB.prepare(
+            `SELECT id, form_type, applicant_name, student_email, campus, status FROM applications WHERE id = ?`
+        ).bind(applicationId).first();
+
+        if (!application) return new Response(JSON.stringify({ error: 'Application not found' }), { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+
+        // Once dispatched the envelope has evidently arrived, and a rejected
+        // application is never posted — a reminder in either case is wrong.
+        if (['DISPATCHED', 'COMPLETED', 'REJECTED'].includes(application.status)) {
+            return new Response(JSON.stringify({ error: `Cannot send an envelope reminder for a ${application.status} application` }), {
+                status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+            });
+        }
+
+        const deliveryFormTableMap = {
+            'Application for Migration Certificate': 'form_migration_certificate',
+            'Application for CGPA to Percentage Conversion': 'form_cgpa_conversion',
+            'Application for Duplicate Grade Card': 'form_duplicate_grade_card',
+            'Application for Duplicate Degree Certificate': 'form_duplicate_degree',
+            'Application for On-Request Degree Certificate': 'form_on_request_degree',
+            'Application for Re-Totalling of Marks': 'form_retotaling',
+            'Application for Registration of Student Name change in the Institute Records': 'form_name_change',
+        };
+        let deliveryPreference = null;
+        const deliveryFormTable = deliveryFormTableMap[application.form_type];
+        if (deliveryFormTable) {
+            try {
+                const formDetails = await env.DB.prepare(
+                    `SELECT delivery_preference FROM ${deliveryFormTable} WHERE application_id = ?`
+                ).bind(applicationId).first();
+                deliveryPreference = formDetails?.delivery_preference || null;
+            } catch (e) { /* ignore — table may not have this column */ }
+        }
+
+        await sendEnvelopePendingEmail(env, application, deliveryPreference);
+        await logAuditEvent(env, admin.username, 'ENVELOPE_REMINDER', applicationId, { deliveryPreference });
+
+        return new Response(JSON.stringify({ success: true, message: 'Student reminded that the envelope has not been received' }), {
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+        });
+    } catch (error) {
+        console.error('Error sending envelope reminder:', error);
         return new Response(JSON.stringify({ error: error.message }), { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     }
 }
@@ -1658,13 +1788,13 @@ async function handleConvocationGetApplications(request, env, corsHeaders) {
     if (!admin) return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 
     const apps = await env.DB.prepare(
-        `SELECT a.id, a.student_email, a.applicant_name, a.reg_no, a.campus, a.status, a.created_at, a.updated_at,
+        `SELECT a.id, a.student_email, a.applicant_name, a.reg_no, a.campus, a.status, a.created_at, a.updated_at, a.is_reapplied,
                 f.category, f.programme, f.attendance_type, f.active_mobile
          FROM applications a
          LEFT JOIN form_convocation_2026 f ON a.id = f.application_id
          WHERE a.form_type = ?
          UNION ALL
-         SELECT ar.id, ar.student_email, ar.applicant_name, ar.reg_no, ar.campus, 'ARCHIVED' as status, ar.created_at, ar.archived_at as updated_at,
+         SELECT ar.id, ar.student_email, ar.applicant_name, ar.reg_no, ar.campus, 'ARCHIVED' as status, ar.created_at, ar.archived_at as updated_at, 0 as is_reapplied,
                 f.category, f.programme, f.attendance_type, f.active_mobile
          FROM archived_applications ar
          LEFT JOIN form_convocation_2026 f ON ar.id = f.application_id
@@ -1836,8 +1966,10 @@ async function sendConvocationStatusEmail(env, app, status, reason) {
                     { label: 'Status', value: '<span style="color:#dc2626;font-weight:700;">NOT APPROVED</span>' },
                     { label: 'Reviewed On', value: changedOn },
                 ],
-                importantNote: `<p style="margin:0;">For queries, please contact: <a href="mailto:coeoffice@sssihl.edu.in" style="color:#2563eb;text-decoration:none;">coeoffice@sssihl.edu.in</a></p>`,
-                actionButtons: [],
+                importantNote: `<p style="margin:0;">For queries, please contact: <a href="mailto:convocation@sssihl.edu.in" style="color:#2563eb;text-decoration:none;">convocation@sssihl.edu.in</a></p>`,
+                actionButtons: [
+                    { label: 'Re-apply for Convocation', link: 'https://sssihl-student-service.pages.dev/convocation/register' }
+                ],
             });
         }
 
@@ -3977,10 +4109,25 @@ async function storeConvocationFile(env, appId, fieldName, file) {
         binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
     }
     const base64 = btoa(binary);
-    await env.DB.prepare(
-        `INSERT INTO file_blobs (application_id, field_name, file_name, file_type, file_size, file_data)
-         VALUES (?, ?, ?, ?, ?, ?)`
-    ).bind(appId, fieldName, file.name, file.type, file.size, base64).run();
+    try {
+        await env.DB.prepare(
+            `INSERT INTO file_blobs (application_id, field_name, file_name, file_type, file_size, file_data)
+             VALUES (?, ?, ?, ?, ?, ?)`
+        ).bind(appId, fieldName, file.name, file.type, file.size, base64).run();
+    } catch (err) {
+        // D1 caps how large a single stored value can be — a file can pass our 5 MB check and still
+        // be too big once base64-encoded (~33% larger) for the database to hold. Surface that plainly
+        // instead of letting the raw SQLITE_TOOBIG / D1_ERROR reach the student.
+        if (/too ?big/i.test(err.message)) {
+            throw new FileValidationError(
+                `File "${file.name}" is too large to store even though it's under the 5 MB limit — the scan is likely a high-resolution image that doesn't compress well as a PDF. Please compress the PDF (e.g. using a free online PDF compressor, or re-scanning at a lower resolution/black & white) and try again.`
+            );
+        }
+        throw err;
+    }
+
+    uploadFileToDrive(env, { appId, fieldName, fileName: file.name, fileType: file.type, base64Data: base64, folderId: env.GOOGLE_DRIVE_CONVOCATION_FOLDER_ID })
+        .catch(err => console.error(`Convocation Drive upload failed (non-critical): ${err.message}`));
 }
 
 // Handler for Convocation 2026 Registration
@@ -4065,7 +4212,7 @@ async function handleConvocation2026(formData, request, env, corsHeaders) {
         await env.DB.prepare(
             `UPDATE applications
              SET status = 'PENDING', student_email = ?, applicant_name = ?, campus = ?, programme = ?,
-                 updated_at = datetime('now')
+                 is_reapplied = 1, created_at = datetime('now'), updated_at = datetime('now')
              WHERE id = ?`
         ).bind(email, applicantName, campus, programme, appId).run();
         await logAuditEvent(env, 'Student', 'CONV_RESUBMITTED', appId, { regNo, previousStatus: 'REJECTED' });
