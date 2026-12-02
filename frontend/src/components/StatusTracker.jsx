@@ -60,11 +60,6 @@ function ConvocationStatusView({ application, fmtDate, downloadResponseDocument 
             sublabel: isDone ? 'Completed' : isRejected ? 'Rejected' : 'Pending',
             stageStatus: isDone ? 'COMPLETED' : isRejected ? 'REJECTED' : 'PENDING',
         },
-        {
-            num: 4, label: 'Certificate Ready',
-            sublabel: isDispatched ? 'Completed' : 'Pending',
-            stageStatus: isDispatched ? 'COMPLETED' : 'PENDING',
-        },
     ];
 
     return (
