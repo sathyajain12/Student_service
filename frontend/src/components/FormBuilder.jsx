@@ -327,7 +327,7 @@ export default function FormBuilder({ config, onSubmit, onCancel, onTrackStatus,
                 if (result.accessToken) {
                     localStorage.setItem(`access_token_${result.appId}`, result.accessToken);
                 }
-                setStatus({ type: 'success', message: `Application sent to Director for approval! Your Application ID: ${result.appId}. You will receive an email once the Director responds. After approval, return to the Status Tracker to submit your application to COE.` });
+                setStatus({ type: 'success', message: `Application sent to Director for approval! Your Application ID: ${result.appId}. You will receive an email once the Director responds. You can follow its progress in the Status Tracker.` });
             } else {
                 throw new Error(result.error || 'Submission failed');
             }
