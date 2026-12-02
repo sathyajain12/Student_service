@@ -12,6 +12,10 @@ binding = "DB"
 database_name = "sssihl-student-services"
 database_id = "5c1a6457-6da9-4488-936e-2e78b7ef817d"
 
+# Headless Chrome (Browser Run) — renders the application PDF attached to the CoE new-application email.
+[browser]
+binding = "BROWSER"
+
 [vars]
 GOOGLE_SERVICE_ACCOUNT_EMAIL = "sssihl-students-service@examination-service.iam.gserviceaccount.com"
 # GOOGLE_PRIVATE_KEY = "..."

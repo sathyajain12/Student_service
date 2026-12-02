@@ -1,5 +1,7 @@
 import { getGoogleAuth, sendEmail, createMonthlyBackupSheet, uploadFileToDrive } from './google-api';
 import { SignJWT, jwtVerify } from 'jose';
+import puppeteer from '@cloudflare/puppeteer';
+import { buildApplicationPdfHtml } from '../../shared/applicationPdfHtml.js';
 
 const CAMPUS_CONTACTS = {
     'Prasanthi Nilayam Campus': { phone: '08555-287235', email: 'officeofdirector.psn@sssihl.edu.in' },
@@ -158,7 +160,7 @@ export default {
     async scheduled(_event, env, ctx) {
         ctx.waitUntil(performMonthlyBackup(env));
     },
-    async fetch(request, env) {
+    async fetch(request, env, ctx) {
         const url = new URL(request.url);
         const corsHeaders = getCorsHeaders(env);
 
@@ -194,7 +196,7 @@ export default {
                 }
 
                 if (url.pathname === '/submit' && request.method === 'POST') {
-                    return await handleSubmission(request, env, corsHeaders);
+                    return await handleSubmission(request, env, corsHeaders, ctx);
                 }
 
                 if (url.pathname === '/approve' && request.method === 'GET') {
@@ -532,16 +534,27 @@ async function handleGetApplication(id, request, env, corsHeaders) {
         });
     }
 
-    const application = await env.DB.prepare(
-        'SELECT * FROM applications WHERE id = ?'
-    ).bind(id).first();
-
-    if (!application) {
+    const details = await loadApplicationDetails(env, id);
+    if (!details) {
         return new Response(JSON.stringify({ error: 'Application not found' }), {
             status: 404,
             headers: { ...corsHeaders, 'Content-Type': 'application/json' }
         });
     }
+
+    return new Response(JSON.stringify(details), {
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+    });
+}
+
+// Everything the admin detail view shows for one application. Also feeds the PDF
+// attached to the CoE new-application email, so both show the same data.
+async function loadApplicationDetails(env, id) {
+    const application = await env.DB.prepare(
+        'SELECT * FROM applications WHERE id = ?'
+    ).bind(id).first();
+
+    if (!application) return null;
 
     // Get student-uploaded files
     const studentFiles = await env.DB.prepare(
@@ -610,15 +623,13 @@ async function handleGetApplication(id, request, env, corsHeaders) {
         }
     }
 
-    return new Response(JSON.stringify({
+    return {
         application,
         formData,
         files: studentFiles.results,
         responseDocuments: responseFiles.results,
         stageTimestamps
-    }), {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-    });
+    };
 }
 
 async function handleGetFile(fileId, request, env, corsHeaders) {
@@ -2438,9 +2449,92 @@ function renderEmailTemplate({ title, greeting, content, details = [], actionBut
     `;
 }
 
-async function sendAdminNotification(env, appId, formType, applicantName, email, recipientEmail = null, directorDecision = null, directorComment = null) {
+// ─── Application PDF for the CoE new-application email ─────────────────────
+// The Worker can keep running for only ~30 s after the student gets their response,
+// so PDF work gets 24 s; after that the email goes out without the attachment.
+const PDF_DEADLINE_MS = 24000;
+// Browser Run on the Workers Free plan starts at most one new browser every 20 s.
+const BROWSER_LAUNCH_INTERVAL_MS = 20000;
+
+async function renderHtmlToPdf(env, html) {
+    const browser = await puppeteer.launch(env.BROWSER);
+    try {
+        const page = await browser.newPage();
+        await page.setContent(html, { waitUntil: 'load', timeout: 10000 });
+        return await page.pdf({
+            format: 'A4',
+            printBackground: true,
+            margin: { top: '10mm', bottom: '10mm', left: '10mm', right: '10mm' }
+        });
+    } finally {
+        await browser.close().catch(() => {});
+    }
+}
+
+async function renderApplicationPdf(env, appId) {
+    if (!env.BROWSER) throw new Error('BROWSER binding is not configured');
+    const details = await loadApplicationDetails(env, appId);
+    if (!details) throw new Error(`Application ${appId} not found`);
+    const html = buildApplicationPdfHtml(details.application, details);
+
+    const startedAt = Date.now();
+    try {
+        return await renderHtmlToPdf(env, html);
+    } catch (err) {
+        // A fast failure is almost always the launch limit (another submission just used the
+        // browser). Wait out the limit and try once more; a slow failure is not worth retrying.
+        if (Date.now() - startedAt > 5000) throw err;
+        console.warn(`PDF render for ${appId} failed, retrying once: ${err.message}`);
+        await new Promise(r => setTimeout(r, BROWSER_LAUNCH_INTERVAL_MS - (Date.now() - startedAt)));
+        return await renderHtmlToPdf(env, html);
+    }
+}
+
+function bytesToBase64(bytes) {
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    }
+    // MIME wants base64 bodies wrapped at 76 characters.
+    return btoa(binary).replace(/.{76}/g, '$&\r\n');
+}
+
+// Returns the attachment for the application's PDF, or null if it could not be made in time.
+async function buildApplicationPdfAttachment(env, appId) {
+    let timer;
+    try {
+        const pdf = await Promise.race([
+            renderApplicationPdf(env, appId),
+            new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timed out')), PDF_DEADLINE_MS); })
+        ]);
+        return {
+            filename: `${String(appId).replace(/[^\w-]/g, '_')}.pdf`,
+            mimeType: 'application/pdf',
+            data: bytesToBase64(new Uint8Array(pdf))
+        };
+    } catch (e) {
+        console.error(`Could not build PDF for ${appId}:`, e.message);
+        return null;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+// New-application email to the CoE office, with the application PDF attached.
+// Runs after the response is sent so the student never waits for the PDF.
+function queueNewApplicationNotification(ctx, env, appId, formType, applicantName, email, recipientEmail = null) {
+    const task = sendAdminNotification(env, appId, formType, applicantName, email, recipientEmail, null, null, { attachPdf: true });
+    if (ctx) {
+        ctx.waitUntil(task);
+        return Promise.resolve();
+    }
+    return task;
+}
+
+async function sendAdminNotification(env, appId, formType, applicantName, email, recipientEmail = null, directorDecision = null, directorComment = null, { attachPdf = false } = {}) {
     if (env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.GOOGLE_REFRESH_TOKEN) {
         try {
+            const pdfAttachment = attachPdf ? await buildApplicationPdfAttachment(env, appId) : null;
             const accessToken = await getGoogleAuth(env);
 
             let reason = null;
@@ -2469,6 +2563,11 @@ async function sendAdminNotification(env, appId, formType, applicantName, email,
                 content = 'A new application has been submitted through the portal and is ready for review.';
                 subject = `New Application Received: ${formType} - ${appId}`;
             }
+            if (attachPdf) {
+                content += pdfAttachment
+                    ? ' A PDF copy of the application is attached.'
+                    : ' The PDF copy could not be generated automatically; please download it from the Admin Portal.';
+            }
 
             const htmlBody = renderEmailTemplate({
                 title,
@@ -2496,9 +2595,10 @@ async function sendAdminNotification(env, appId, formType, applicantName, email,
             await sendEmail(accessToken, {
                 to: recipientEmail || env.ADMIN_EMAIL,
                 subject,
-                htmlBody
+                htmlBody,
+                attachments: pdfAttachment ? [pdfAttachment] : []
             });
-            console.log(`Admin notification sent successfully for app ${appId}`);
+            console.log(`Admin notification sent successfully for app ${appId}${pdfAttachment ? ' (with PDF)' : ''}`);
         } catch (e) {
             console.error('Failed to send admin notification:', e);
         }
@@ -3169,7 +3269,7 @@ function generateStudentEmailHTML(verification, isApproved, portalUrl) {
 
     let content = isApproved
         ? (needsTwoStep
-            ? 'Your application has been approved by the Campus Director. Please return to the portal to complete your submission to the Controller of Examinations (COE).'
+            ? 'Your application has been approved by the Campus Director.'
             : 'We are pleased to inform you that your application has been approved.')
         : (isDuplicateGradeCard
             ? 'Your application for Duplicate Grade Card has been reviewed. Please see the details below.'
@@ -3199,7 +3299,8 @@ function generateStudentEmailHTML(verification, isApproved, portalUrl) {
             ${isApproved
             ? (needsTwoStep
                 ? `<li>The Campus Director has approved your application</li>
-                       <li>Click the button below to submit your application to COE</li>`
+                       <li>Your application will now be processed by the Examination Section</li>
+                       <li>You will receive further updates via email</li>`
                 : `<li>Your request is being processed by the Examination Department</li>
                        <li>You will receive further updates via email</li>`)
             : (needsGradeCardCheck
@@ -3232,7 +3333,7 @@ function generateStudentEmailHTML(verification, isApproved, portalUrl) {
         importantNote: nextSteps,
         actionButtons: [
             {
-                label: (needsTwoStep && isApproved) ? 'Submit to COE Now' : 'Track Application Status',
+                label: 'Track Application Status',
                 link: `${portalUrl}#track=${verification.id}`
             }
         ]
@@ -3494,7 +3595,7 @@ const FORM_TYPE_TO_ID = {
     'SSSIHL - XLV Annual Convocation November 2026 - Registration Form': 'convocation-2026',
 };
 
-async function handleSubmission(request, env, corsHeaders) {
+async function handleSubmission(request, env, corsHeaders, ctx) {
     const formData = await request.formData();
     const formType = formData.get('formType');
 
@@ -3515,25 +3616,25 @@ async function handleSubmission(request, env, corsHeaders) {
     let subResult;
     switch (formType) {
         case 'Application for Duplicate Grade Card':
-            subResult = await handleDuplicateGradeCard(formData, request, env, corsHeaders); break;
+            subResult = await handleDuplicateGradeCard(formData, request, env, corsHeaders, ctx); break;
         case 'Application for CGPA to Percentage Conversion':
-            subResult = await handleCGPAConversion(formData, request, env, corsHeaders); break;
+            subResult = await handleCGPAConversion(formData, request, env, corsHeaders, ctx); break;
         case 'Application for Supplementary Examinations Registration':
-            subResult = await handleSupplementaryExam(formData, request, env, corsHeaders); break;
+            subResult = await handleSupplementaryExam(formData, request, env, corsHeaders, ctx); break;
         case 'Application for Duplicate Degree Certificate':
-            subResult = await handleDuplicateDegree(formData, request, env, corsHeaders); break;
+            subResult = await handleDuplicateDegree(formData, request, env, corsHeaders, ctx); break;
         case 'Application for Registration of Student Name change in the Institute Records':
-            subResult = await handleNameChange(formData, request, env, corsHeaders); break;
+            subResult = await handleNameChange(formData, request, env, corsHeaders, ctx); break;
         case 'Application for Repeating Examinations Registration (CIE and ESE)':
-            subResult = await handleRepeatPaper(formData, request, env, corsHeaders); break;
+            subResult = await handleRepeatPaper(formData, request, env, corsHeaders, ctx); break;
         case 'Application for Re-Totalling of Marks':
-            subResult = await handleRetotaling(formData, request, env, corsHeaders); break;
+            subResult = await handleRetotaling(formData, request, env, corsHeaders, ctx); break;
         case 'Application for On-Request Degree Certificate':
-            subResult = await handleOnRequestDegree(formData, request, env, corsHeaders); break;
+            subResult = await handleOnRequestDegree(formData, request, env, corsHeaders, ctx); break;
         case 'Application for Migration Certificate':
-            subResult = await handleMigration(formData, request, env, corsHeaders); break;
+            subResult = await handleMigration(formData, request, env, corsHeaders, ctx); break;
         case 'SSSIHL - XLV Annual Convocation November 2026 - Registration Form':
-            subResult = await handleConvocation2026(formData, request, env, corsHeaders); break;
+            subResult = await handleConvocation2026(formData, request, env, corsHeaders, ctx); break;
         default:
             return new Response(JSON.stringify({ success: false, error: 'Unknown form type' }), {
                 status: 400,
@@ -3562,7 +3663,7 @@ async function handleSubmission(request, env, corsHeaders) {
 }
 
 // Handler for Duplicate Grade Card
-async function handleDuplicateGradeCard(formData, request, env, corsHeaders) {
+async function handleDuplicateGradeCard(formData, request, env, corsHeaders, ctx) {
     const email = formData.get('email');
     const applicantName = formData.get('applicantName');
     const regNo = formData.get('regNo');
@@ -3614,11 +3715,11 @@ async function handleDuplicateGradeCard(formData, request, env, corsHeaders) {
 
     // 4. Send notifications based on submission type
     if (isSeekingDirectorApproval) {
-        await sendAdminNotification(env, appId, formType, applicantName, email);
+        await queueNewApplicationNotification(ctx, env, appId, formType, applicantName, email);
         await sendDirectorNotification(env, request, appId, formType, applicantName, email, campus, semester, regNo, formData.get('program') || null);
         await sendDirectorSoughtConfirmationEmail(env, appId, formType, applicantName, email, campus, formData.get('program') || null, semester || null, formData.get('regNo') || null);
     } else {
-        await sendAdminNotification(env, appId, formType, applicantName, email);
+        await queueNewApplicationNotification(ctx, env, appId, formType, applicantName, email);
         await sendDirectorNotification(env, request, appId, formType, applicantName, email, campus, semester, regNo, formData.get('program') || null);
         await sendStudentConfirmationEmail(env, appId, formType, applicantName, email, campus, formData.get('program') || null, formData.get('semester') || null);
     }
@@ -3629,7 +3730,7 @@ async function handleDuplicateGradeCard(formData, request, env, corsHeaders) {
 }
 
 // Handler for CGPA Conversion
-async function handleCGPAConversion(formData, request, env, corsHeaders) {
+async function handleCGPAConversion(formData, request, env, corsHeaders, ctx) {
     const email = formData.get('email');
     const applicantName = formData.get('applicantName');
     const regNo = formData.get('regNo');
@@ -3672,7 +3773,7 @@ async function handleCGPAConversion(formData, request, env, corsHeaders) {
         }
     }
 
-    await sendAdminNotification(env, appId, formType, applicantName, email);
+    await queueNewApplicationNotification(ctx, env, appId, formType, applicantName, email);
     await sendDirectorNotification(env, request, appId, formType, applicantName, email, campus, null, regNo, formData.get('program') || null);
     await sendStudentConfirmationEmail(env, appId, formType, applicantName, email, campus, formData.get('program') || null, formData.get('semester') || null);
 
@@ -3682,7 +3783,7 @@ async function handleCGPAConversion(formData, request, env, corsHeaders) {
 }
 
 // Handler for Supplementary Exam
-async function handleSupplementaryExam(formData, request, env, corsHeaders) {
+async function handleSupplementaryExam(formData, request, env, corsHeaders, ctx) {
     const email = formData.get('email');
     const applicantName = formData.get('applicantName');
     const regNo = formData.get('regNo');
@@ -3742,7 +3843,7 @@ async function handleSupplementaryExam(formData, request, env, corsHeaders) {
         }
     }
 
-    await sendAdminNotification(env, appId, formType, applicantName, email);
+    await queueNewApplicationNotification(ctx, env, appId, formType, applicantName, email);
     await sendCampusExamNotification(env, request, appId, formType, applicantName, email, campus, semester, regNo, formData.get('program') || null);
     await sendDirectorSoughtConfirmationEmail(env, appId, formType, applicantName, email, campus, formData.get('program') || null, semester || null, formData.get('regNo') || null);
 
@@ -3752,7 +3853,7 @@ async function handleSupplementaryExam(formData, request, env, corsHeaders) {
 }
 
 // Handler for Repeat Paper
-async function handleRepeatPaper(formData, request, env, corsHeaders) {
+async function handleRepeatPaper(formData, request, env, corsHeaders, ctx) {
     const email = formData.get('email');
     const applicantName = formData.get('applicantName');
     const regNo = formData.get('regNo');
@@ -3812,7 +3913,7 @@ async function handleRepeatPaper(formData, request, env, corsHeaders) {
         }
     }
 
-    await sendAdminNotification(env, appId, formType, applicantName, email);
+    await queueNewApplicationNotification(ctx, env, appId, formType, applicantName, email);
     await sendCampusExamNotification(env, request, appId, formType, applicantName, email, campus, semester, regNo, formData.get('program') || null);
     await sendDirectorSoughtConfirmationEmail(env, appId, formType, applicantName, email, campus, formData.get('program') || null, semester || null, formData.get('regNo') || null);
 
@@ -3822,7 +3923,7 @@ async function handleRepeatPaper(formData, request, env, corsHeaders) {
 }
 
 // Handler for Duplicate Degree
-async function handleDuplicateDegree(formData, request, env, corsHeaders) {
+async function handleDuplicateDegree(formData, request, env, corsHeaders, ctx) {
     const email = formData.get('email');
     const applicantName = formData.get('applicantName');
     const regNo = formData.get('regNo');
@@ -3866,7 +3967,7 @@ async function handleDuplicateDegree(formData, request, env, corsHeaders) {
         }
     }
 
-    await sendAdminNotification(env, appId, formType, applicantName, email);
+    await queueNewApplicationNotification(ctx, env, appId, formType, applicantName, email);
     await sendDirectorNotification(env, request, appId, formType, applicantName, email, campus, null, regNo, formData.get('program') || null);
     await sendStudentConfirmationEmail(env, appId, formType, applicantName, email, campus, formData.get('program') || null, formData.get('semester') || null);
 
@@ -3876,7 +3977,7 @@ async function handleDuplicateDegree(formData, request, env, corsHeaders) {
 }
 
 // Handler for Name Change
-async function handleNameChange(formData, request, env, corsHeaders) {
+async function handleNameChange(formData, request, env, corsHeaders, ctx) {
     const email = formData.get('email');
     const applicantName = formData.get('applicantName');
     const regNo = formData.get('regNo');
@@ -3921,11 +4022,11 @@ async function handleNameChange(formData, request, env, corsHeaders) {
     }
 
     if (isSeekingDirectorApproval) {
-        await sendAdminNotification(env, appId, formType, applicantName, email);
+        await queueNewApplicationNotification(ctx, env, appId, formType, applicantName, email);
         await sendDirectorNotification(env, request, appId, formType, applicantName, email, campus, null, regNo, formData.get('program') || null);
         await sendDirectorSoughtConfirmationEmail(env, appId, formType, applicantName, email, campus, formData.get('program') || null, formData.get('semester') || null, regNo);
     } else {
-        await sendAdminNotification(env, appId, formType, applicantName, email);
+        await queueNewApplicationNotification(ctx, env, appId, formType, applicantName, email);
         await sendDirectorNotification(env, request, appId, formType, applicantName, email, campus, null, regNo, formData.get('program') || null);
         await sendStudentConfirmationEmail(env, appId, formType, applicantName, email, campus, formData.get('program') || null, formData.get('semester') || null);
     }
@@ -3936,7 +4037,7 @@ async function handleNameChange(formData, request, env, corsHeaders) {
 }
 
 // Handler for Retotaling
-async function handleRetotaling(formData, request, env, corsHeaders) {
+async function handleRetotaling(formData, request, env, corsHeaders, ctx) {
     const email = formData.get('email');
     const applicantName = formData.get('applicantName');
     const regNo = formData.get('regNo');
@@ -3983,7 +4084,7 @@ async function handleRetotaling(formData, request, env, corsHeaders) {
         }
     }
 
-    await sendAdminNotification(env, appId, formType, applicantName, email);
+    await queueNewApplicationNotification(ctx, env, appId, formType, applicantName, email);
     await sendStudentConfirmationEmail(env, appId, formType, applicantName, email, campus, formData.get('program') || null, formData.get('semester') || null);
 
     return new Response(JSON.stringify({ success: true, appId }), {
@@ -3992,7 +4093,7 @@ async function handleRetotaling(formData, request, env, corsHeaders) {
 }
 
 // Handler for On-Request Degree
-async function handleOnRequestDegree(formData, request, env, corsHeaders) {
+async function handleOnRequestDegree(formData, request, env, corsHeaders, ctx) {
     const email = formData.get('email');
     const applicantName = formData.get('applicantName');
     const regNo = formData.get('regNo');
@@ -4031,7 +4132,7 @@ async function handleOnRequestDegree(formData, request, env, corsHeaders) {
         }
     }
 
-    await sendAdminNotification(env, appId, formType, applicantName, email, 'convocation@sssihl.edu.in');
+    await queueNewApplicationNotification(ctx, env, appId, formType, applicantName, email, 'convocation@sssihl.edu.in');
     await sendStudentConfirmationEmail(env, appId, formType, applicantName, email, campus, formData.get('program') || null, formData.get('semester') || null);
 
     return new Response(JSON.stringify({ success: true, appId }), {
@@ -4040,7 +4141,7 @@ async function handleOnRequestDegree(formData, request, env, corsHeaders) {
 }
 
 // Handler for Migration
-async function handleMigration(formData, request, env, corsHeaders) {
+async function handleMigration(formData, request, env, corsHeaders, ctx) {
     const email = formData.get('email') || '';
     const applicantName = formData.get('applicantName');
     const campus = formData.get('campus');
@@ -4089,7 +4190,7 @@ async function handleMigration(formData, request, env, corsHeaders) {
         }
     }
 
-    await sendAdminNotification(env, appId, formType, applicantName, email);
+    await queueNewApplicationNotification(ctx, env, appId, formType, applicantName, email);
     await sendStudentConfirmationEmail(env, appId, formType, applicantName, email, campus, formData.get('program') || null, formData.get('semester') || null);
 
     return new Response(JSON.stringify({ success: true, appId }), {
