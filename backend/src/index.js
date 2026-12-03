@@ -228,7 +228,7 @@ export default {
                 }
 
                 if (url.pathname === '/director-action' && request.method === 'POST') {
-                    return await handleDirectorAction(request, env, corsHeaders);
+                    return await handleDirectorAction(request, env, corsHeaders, ctx);
                 }
 
                 if (url.pathname === '/submit-to-coe' && request.method === 'POST') {
@@ -2518,10 +2518,11 @@ async function buildApplicationPdfAttachment(env, appId) {
     }
 }
 
-// New-application email to the CoE office, with the application PDF attached.
-// Runs after the response is sent so the student never waits for the PDF.
-function queueNewApplicationNotification(ctx, env, appId, formType, applicantName, email, recipientEmail = null) {
-    const task = sendAdminNotification(env, appId, formType, applicantName, email, recipientEmail, null, null, { attachPdf: true });
+// CoE email with the application PDF attached: at submission for most forms, and at
+// director approval for Supplementary Examinations. Runs after the response is sent so
+// the student or director never waits for the PDF.
+function queueAdminNotificationWithPdf(ctx, env, appId, formType, applicantName, email, recipientEmail = null, directorDecision = null) {
+    const task = sendAdminNotification(env, appId, formType, applicantName, email, recipientEmail, directorDecision, null, { attachPdf: true });
     if (ctx) {
         ctx.waitUntil(task);
         return Promise.resolve();
@@ -3713,11 +3714,11 @@ async function handleDuplicateGradeCard(formData, request, env, corsHeaders, ctx
 
     // 4. Send notifications based on submission type
     if (isSeekingDirectorApproval) {
-        await queueNewApplicationNotification(ctx, env, appId, formType, applicantName, email);
+        await queueAdminNotificationWithPdf(ctx, env, appId, formType, applicantName, email);
         await sendDirectorNotification(env, request, appId, formType, applicantName, email, campus, semester, regNo, formData.get('program') || null);
         await sendDirectorSoughtConfirmationEmail(env, appId, formType, applicantName, email, campus, formData.get('program') || null, semester || null, formData.get('regNo') || null);
     } else {
-        await queueNewApplicationNotification(ctx, env, appId, formType, applicantName, email);
+        await queueAdminNotificationWithPdf(ctx, env, appId, formType, applicantName, email);
         await sendDirectorNotification(env, request, appId, formType, applicantName, email, campus, semester, regNo, formData.get('program') || null);
         await sendStudentConfirmationEmail(env, appId, formType, applicantName, email, campus, formData.get('program') || null, formData.get('semester') || null);
     }
@@ -3771,7 +3772,7 @@ async function handleCGPAConversion(formData, request, env, corsHeaders, ctx) {
         }
     }
 
-    await queueNewApplicationNotification(ctx, env, appId, formType, applicantName, email);
+    await queueAdminNotificationWithPdf(ctx, env, appId, formType, applicantName, email);
     await sendDirectorNotification(env, request, appId, formType, applicantName, email, campus, null, regNo, formData.get('program') || null);
     await sendStudentConfirmationEmail(env, appId, formType, applicantName, email, campus, formData.get('program') || null, formData.get('semester') || null);
 
@@ -3841,7 +3842,8 @@ async function handleSupplementaryExam(formData, request, env, corsHeaders, ctx)
         }
     }
 
-    await queueNewApplicationNotification(ctx, env, appId, formType, applicantName, email);
+    // No PDF yet: Supplementary applications get theirs with the director-approved email.
+    await sendAdminNotification(env, appId, formType, applicantName, email);
     await sendCampusExamNotification(env, request, appId, formType, applicantName, email, campus, semester, regNo, formData.get('program') || null);
     await sendDirectorSoughtConfirmationEmail(env, appId, formType, applicantName, email, campus, formData.get('program') || null, semester || null, formData.get('regNo') || null);
 
@@ -3911,7 +3913,7 @@ async function handleRepeatPaper(formData, request, env, corsHeaders, ctx) {
         }
     }
 
-    await queueNewApplicationNotification(ctx, env, appId, formType, applicantName, email);
+    await queueAdminNotificationWithPdf(ctx, env, appId, formType, applicantName, email);
     await sendCampusExamNotification(env, request, appId, formType, applicantName, email, campus, semester, regNo, formData.get('program') || null);
     await sendDirectorSoughtConfirmationEmail(env, appId, formType, applicantName, email, campus, formData.get('program') || null, semester || null, formData.get('regNo') || null);
 
@@ -3965,7 +3967,7 @@ async function handleDuplicateDegree(formData, request, env, corsHeaders, ctx) {
         }
     }
 
-    await queueNewApplicationNotification(ctx, env, appId, formType, applicantName, email);
+    await queueAdminNotificationWithPdf(ctx, env, appId, formType, applicantName, email);
     await sendDirectorNotification(env, request, appId, formType, applicantName, email, campus, null, regNo, formData.get('program') || null);
     await sendStudentConfirmationEmail(env, appId, formType, applicantName, email, campus, formData.get('program') || null, formData.get('semester') || null);
 
@@ -4020,11 +4022,11 @@ async function handleNameChange(formData, request, env, corsHeaders, ctx) {
     }
 
     if (isSeekingDirectorApproval) {
-        await queueNewApplicationNotification(ctx, env, appId, formType, applicantName, email);
+        await queueAdminNotificationWithPdf(ctx, env, appId, formType, applicantName, email);
         await sendDirectorNotification(env, request, appId, formType, applicantName, email, campus, null, regNo, formData.get('program') || null);
         await sendDirectorSoughtConfirmationEmail(env, appId, formType, applicantName, email, campus, formData.get('program') || null, formData.get('semester') || null, regNo);
     } else {
-        await queueNewApplicationNotification(ctx, env, appId, formType, applicantName, email);
+        await queueAdminNotificationWithPdf(ctx, env, appId, formType, applicantName, email);
         await sendDirectorNotification(env, request, appId, formType, applicantName, email, campus, null, regNo, formData.get('program') || null);
         await sendStudentConfirmationEmail(env, appId, formType, applicantName, email, campus, formData.get('program') || null, formData.get('semester') || null);
     }
@@ -4082,7 +4084,7 @@ async function handleRetotaling(formData, request, env, corsHeaders, ctx) {
         }
     }
 
-    await queueNewApplicationNotification(ctx, env, appId, formType, applicantName, email);
+    await queueAdminNotificationWithPdf(ctx, env, appId, formType, applicantName, email);
     await sendStudentConfirmationEmail(env, appId, formType, applicantName, email, campus, formData.get('program') || null, formData.get('semester') || null);
 
     return new Response(JSON.stringify({ success: true, appId }), {
@@ -4130,7 +4132,7 @@ async function handleOnRequestDegree(formData, request, env, corsHeaders, ctx) {
         }
     }
 
-    await queueNewApplicationNotification(ctx, env, appId, formType, applicantName, email, 'convocation@sssihl.edu.in');
+    await queueAdminNotificationWithPdf(ctx, env, appId, formType, applicantName, email, 'convocation@sssihl.edu.in');
     await sendStudentConfirmationEmail(env, appId, formType, applicantName, email, campus, formData.get('program') || null, formData.get('semester') || null);
 
     return new Response(JSON.stringify({ success: true, appId }), {
@@ -4188,7 +4190,7 @@ async function handleMigration(formData, request, env, corsHeaders, ctx) {
         }
     }
 
-    await queueNewApplicationNotification(ctx, env, appId, formType, applicantName, email);
+    await queueAdminNotificationWithPdf(ctx, env, appId, formType, applicantName, email);
     await sendStudentConfirmationEmail(env, appId, formType, applicantName, email, campus, formData.get('program') || null, formData.get('semester') || null);
 
     return new Response(JSON.stringify({ success: true, appId }), {
@@ -5289,7 +5291,7 @@ async function handleDirectorUploadLetter(request, env, corsHeaders) {
     return new Response(JSON.stringify({ success: true }), { headers: jsonHeaders });
 }
 
-async function handleDirectorAction(request, env, corsHeaders) {
+async function handleDirectorAction(request, env, corsHeaders, ctx) {
     let formData;
     try { formData = await request.formData(); } catch (e) {
         return new Response('Bad request', { status: 400, headers: corsHeaders });
@@ -5343,12 +5345,18 @@ async function handleDirectorAction(request, env, corsHeaders) {
         verification.status = 'APPROVED';
         verification.director_status = 'APPROVED';
 
+        // Logged before the emails so the attached PDF can show the "Director Approved on" date.
+        await logAuditEvent(env, 'Director', 'APPROVED', id, { caseType });
+
         try {
             await sendStudentDecisionEmail(env, verification, true, 'https://sssihl-student-service.pages.dev');
-            await sendAdminNotification(env, id, app.form_type, app.applicant_name, app.student_email, null, 'approved');
+            if (app.form_type === 'Application for Supplementary Examinations Registration') {
+                // Supplementary applications get their PDF here rather than at submission.
+                await queueAdminNotificationWithPdf(ctx, env, id, app.form_type, app.applicant_name, app.student_email, null, 'approved');
+            } else {
+                await sendAdminNotification(env, id, app.form_type, app.applicant_name, app.student_email, null, 'approved');
+            }
         } catch (e) { console.error('Email error in director approve:', e); }
-
-        await logAuditEvent(env, 'Director', 'APPROVED', id, { caseType });
 
         const successHtml = `<!DOCTYPE html>
 <html lang="en">
