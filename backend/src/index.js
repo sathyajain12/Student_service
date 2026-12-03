@@ -693,31 +693,29 @@ async function handleGetStats(request, env, corsHeaders) {
         roleWhere = convExclude;
     }
 
-    const w = `WHERE ${roleWhere}`;
-    const ws = `WHERE ${roleWhere} AND`;
-
-    const total            = await env.DB.prepare(`SELECT COUNT(*) as count FROM applications ${w}`).first();
-    const pending          = await env.DB.prepare(`SELECT COUNT(*) as count FROM applications ${ws} status = 'PENDING'`).first();
-    const approved         = await env.DB.prepare(`SELECT COUNT(*) as count FROM applications ${ws} status IN ('APPROVED', 'DIRECTOR_APPROVED')`).first();
-    const dispatched       = await env.DB.prepare(`SELECT COUNT(*) as count FROM applications ${ws} status = 'DISPATCHED'`).first();
-    const completed        = await env.DB.prepare(`SELECT COUNT(*) as count FROM applications ${ws} status = 'COMPLETED'`).first();
-    const rejected         = await env.DB.prepare(`SELECT COUNT(*) as count FROM applications ${ws} status = 'REJECTED'`).first();
-    const awaitingCampusExam = await env.DB.prepare(`SELECT COUNT(*) as count FROM applications ${ws} status = 'AWAITING_CAMPUS_EXAM'`).first();
-
-    const byFormType = await env.DB.prepare(
-        `SELECT form_type, COUNT(*) as count FROM applications ${w} GROUP BY form_type`
+    // One scan of the table for every tile. The admin portal polls this endpoint, and
+    // separate COUNT queries each re-read the whole table against the D1 daily read cap.
+    const { results: groups } = await env.DB.prepare(
+        `SELECT form_type, status, COUNT(*) as count FROM applications WHERE ${roleWhere} GROUP BY form_type, status`
     ).all();
 
-    return new Response(JSON.stringify({
-        total: total.count,
-        pending: pending.count,
-        approved: approved.count,
-        dispatched: dispatched.count,
-        completed: completed.count,
-        rejected: rejected.count,
-        awaitingCampusExam: awaitingCampusExam.count,
-        byFormType: byFormType.results
-    }), {
+    const stats = { total: 0, pending: 0, approved: 0, dispatched: 0, completed: 0, rejected: 0, awaitingCampusExam: 0 };
+    const formTypeCounts = new Map();
+    for (const { form_type, status, count } of groups) {
+        stats.total += count;
+        if (status === 'PENDING') stats.pending += count;
+        else if (status === 'APPROVED' || status === 'DIRECTOR_APPROVED') stats.approved += count;
+        else if (status === 'DISPATCHED') stats.dispatched += count;
+        else if (status === 'COMPLETED') stats.completed += count;
+        else if (status === 'REJECTED') stats.rejected += count;
+        else if (status === 'AWAITING_CAMPUS_EXAM') stats.awaitingCampusExam += count;
+        formTypeCounts.set(form_type, (formTypeCounts.get(form_type) || 0) + count);
+    }
+    const byFormType = [...formTypeCounts]
+        .map(([form_type, count]) => ({ form_type, count }))
+        .sort((a, b) => (a.form_type < b.form_type ? -1 : a.form_type > b.form_type ? 1 : 0));
+
+    return new Response(JSON.stringify({ ...stats, byFormType }), {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' }
     });
 }

@@ -538,16 +538,35 @@ export default function AdminPortal() {
         }
     }, [isLoggedIn]);
 
-    // Auto-refresh every 30 seconds when logged in
+    // Auto-refresh every 30 seconds while the tab is visible. Each refresh reads the whole
+    // applications table, so background tabs pause to stay under the D1 daily read cap.
     useEffect(() => {
         if (!isLoggedIn) return;
 
-        const interval = setInterval(() => {
+        const REFRESH_MS = 30000;
+        let interval = null;
+        let lastRefresh = Date.now(); // the login effect has just loaded everything
+
+        const refresh = () => {
+            lastRefresh = Date.now();
             fetchStats();
             fetchApplications();
-        }, 30000); // 30 seconds
+        };
+        const start = () => { if (!interval) interval = setInterval(refresh, REFRESH_MS); };
+        const stop = () => { clearInterval(interval); interval = null; };
+        const onVisibilityChange = () => {
+            if (document.hidden) { stop(); return; }
+            // Catch up on return, unless the data is still fresh from a quick tab switch.
+            if (Date.now() - lastRefresh >= REFRESH_MS) refresh();
+            start();
+        };
 
-        return () => clearInterval(interval);
+        if (!document.hidden) start();
+        document.addEventListener('visibilitychange', onVisibilityChange);
+        return () => {
+            stop();
+            document.removeEventListener('visibilitychange', onVisibilityChange);
+        };
     }, [isLoggedIn]);
 
     useEffect(() => { setCurrentPage(1); }, [searchQuery]);
